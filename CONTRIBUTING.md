@@ -57,3 +57,7 @@ Every non-trivial design or architectural choice must be recorded in `docs/adr/`
 3. **Verification:** Run all relevant backend (`mypy --strict`, `ruff check`, `pytest`) and frontend (`npx tsc --noEmit`, `npm test`, `npm run build`) checks locally before opening a PR.
 4. **Security:** Never commit `.env` files, API keys, credentials, or PII/PHI fixtures.
 5. **PR Template:** Complete all sections of the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md).
+
+## Code of Conduct
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).

@@ -374,7 +374,7 @@ INPUT (URL/.pdf) ─▶ VALIDATION (Scheme+SSRF+25MB) ─▶ TRANSFORM (axe-core
 ## Engineering Review (`/gstack-plan-eng-review`)
 
 ### Step 0: Scope Challenge & Complexity Resolution
-- **Target:** [PROJECT_SPEC.md](file:///Users/justinmafie/Documents/antigravity/servicecore/PROJECT_SPEC.md) & [docs/designs/servicecore-platform.md](file:///Users/justinmafie/Documents/antigravity/servicecore/docs/designs/servicecore-platform.md).
+- **Target:** [PROJECT_SPEC.md](PROJECT_SPEC.md) & [docs/designs/servicecore-platform.md](docs/designs/servicecore-platform.md).
 - **Scope Challenge Result:** `scope accepted as-is` (`feature answers: ROW-01(B), EXP-01(A), EXP-02(A), EXP-03(A), EXP-04(A) all kept; structure: B + D1; accepted scope: Wave 1 Smaller Arrangement [8 core Python modules + 4 test files = 12 files, 5 domain classes] + Wave 2-3 Workbench/Stripe/Cloud Run; pending remedies: none`).
 - **Wave 1 File Map (`Smaller Arrangement`, `D1 -> B`):**
   - `src/servicecore/schemas.py` (`FindingEvidence`, `RemediationPatch`, `FindingReview`, `AuditBundle`, `DiffReport`)
