@@ -25,7 +25,7 @@ ServiceCore is an AI-native compliance delivery platform for **AODA / WCAG 2.2 W
 - **Evidence-Bound Claude Synthesis (Wave 1):** `ClaudeSynthesizer` generates `RemediationPatch` payloads (`html_diff` or `pdf_tag_action`) with deterministic template fallback when no API key is configured, and `validate_patch_binding` rejects any selector, rule, or unsafe HTML drift.
 - **SHA-256 Export Gate (Waves 1–3):** `sign_bundle` and `verify_bundle` require every non-rejected finding to be `APPROVED` or `EDITED` before computing the canonical SHA-256 `evidence_digest`.
 - **Certified PDF, HTML, CSV, SARIF 2.1.0 & GitHub Issues (Waves 1–10):** Export signed bundles to WeasyPrint Certified PDF, HTML reports, formula-safe CSV (`GET /audits/{audit_id}/export/csv`), SARIF `2.1.0` (`src/servicecore/sarif.py`, `GET /audits/{audit_id}/export/sarif`) for GitHub Code Scanning, or publish directly to GitHub Issues (`src/servicecore/github_publisher.py`).
-- **Recurring Monitors, Observability & Webhook Alerts (Waves 5–13):** `MonitorSchedule` persistence, `/monitors` lifecycle endpoints (`POST`, `GET`, `PATCH / DELETE /monitors/{monitor_id}`, `POST /monitors/{monitor_id}/run`), due-monitor scheduler loop, `GET /metrics` observability probe, baseline regression diffing (`+N new`, `-N resolved`, `N persisting`, `N reopened`), and SSRF-safe signed webhook alerts (`src/servicecore/alerts.py`, `verify_webhook_signature` with `X-ServiceCore-Signature-256` / `X-ServiceCore-Event`).
+- **Recurring Monitors, Autonomy & Webhook Alerts (Waves 5–19):** `MonitorSchedule` persistence, `/monitors` lifecycle endpoints (`POST`, `GET`, `PATCH / DELETE /monitors/{monitor_id}`, `POST /monitors/{monitor_id}/run`, `GET /monitors/{monitor_id}/runs`), autonomous due-monitor execution via `POST /monitors/run-due` (bearer or `X-Scheduler-Key`) and `servicecore monitors-run-due`, per-monitor webhook alert config with bounded retry and `alert.*` audit events, baseline regression diffing (`+N new`, `-N resolved`, `N persisting`, `N reopened`), durable run history with `pruned` tombstones, unsigned-audit retention pruning (`servicecore prune-audits`), and alert replay (`servicecore alert-replay`) (`src/servicecore/alerts.py`, `verify_webhook_signature` with `X-ServiceCore-Signature-256` / `X-ServiceCore-Event`).
 - **Next.js Review Workbench (Waves 2–14):** Keyboard-first triage UI (`j`/`k`/`a`/`r`/`e` shortcuts, `?` keyboard shortcuts dialog, Queue search filtering, `"Approve All Bound"` evidence-bound bulk approval, `< 1024px` responsive drawer, `44x44px` touch targets), inline GitHub publishing, Recurring Monitors panel, `"Download Bundle JSON"`, `"Download CSV"`, and SARIF download actions, plus Cost & Margin telemetry footer.
 
 ## Architecture
@@ -54,7 +54,7 @@ uv pip install --python .venv/bin/python ".[dev]"
 .venv/bin/pytest -v
 ```
 
-### 2. CLI (`audit`, `verify`, `diff`, `sarif`)
+### 2. CLI (`audit`, `verify`, `diff`, `sarif`, `monitors-run-due`, `prune-audits`, `alert-replay`, `backup`)
 ```bash
 # Audit a web URL or PDF file and export a signed bundle
 .venv/bin/servicecore audit path/to/doc.pdf --out bundle.json --sign-reviewer justin
@@ -67,6 +67,15 @@ uv pip install --python .venv/bin/python ".[dev]"
 
 # Export a signed AuditBundle to SARIF 2.1.0 JSON
 .venv/bin/servicecore sarif bundle.json --out results.sarif
+
+# Run due monitors for an org (supports --dry-run and --max-runs)
+.venv/bin/servicecore monitors-run-due --db-path /data/servicecore.sqlite --org-id org_prod
+
+# Prune unsigned, unreferenced audits older than a cutoff
+.venv/bin/servicecore prune-audits --db-path /data/servicecore.sqlite --org-id org_prod --older-than 90d
+
+# Replay a recorded alert.delivered/alert.failed webhook event
+.venv/bin/servicecore alert-replay evt-abc123 --db-path /data/servicecore.sqlite
 ```
 
 ### 3. FastAPI Backend (Local Dev)
@@ -107,7 +116,9 @@ Copy [`.env.example`](.env.example) (and [`workbench/.env.example`](workbench/.e
 | `SERVICECORE_CORS_ORIGINS` | Comma-separated allowed CORS origins for the FastAPI backend | `http://localhost:3000,http://localhost:3105` |
 | `SERVICECORE_RATE_LIMIT_PER_MINUTE` | Optional per-tenant sliding-window rate limit (requests/min) for scan endpoints | `60` |
 | `SERVICECORE_ENABLE_DOCS` | Set to `1` to expose interactive OpenAPI docs (`/docs`, `/redoc`); `0` to disable | `1` |
-| `SERVICECORE_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for outbound webhook alerts (`X-ServiceCore-Signature-256`) | `""` |
+| `SERVICECORE_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for outbound webhook alerts (`X-ServiceCore-Signature-256`); fallback when no per-monitor `webhook_secret_ref` resolves | `""` |
+| `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` | Per-monitor webhook signing secret selected by a monitor's `webhook_secret_ref` (`^[A-Z0-9_]+$`) and org_id (`<ORG>` normalized uppercase, non-alphanumerics → `_`) | `""` |
+| `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` | Scheduler key for `POST /monitors/run-due` via `X-Scheduler-Key`, scoped to the named org | `""` |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for `POST /webhooks/stripe` signature verification | `""` |
 | `ANTHROPIC_API_KEY` | Anthropic API key for `ClaudeSynthesizer` (uses deterministic templates if unset) | `""` |
 | `NEXT_PUBLIC_SERVICECORE_API_URL` | Base URL used by the Next.js Workbench API client | `http://localhost:8000` |

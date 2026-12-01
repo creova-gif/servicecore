@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Wave 19 — Monitor Autonomy, Alert Durability & Retention:**
+  - Autonomous monitor execution: `POST /monitors/run-due` now runs due monitors end-to-end with per-monitor failure isolation, a `max_runs` bound, and `truncated`/`remaining_due` backlog markers in the `DueMonitorsResult` response.
+  - Scheduler auth: `X-Scheduler-Key` header authenticated against `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` env vars (checked only when no `Authorization` header is present) for Cloud Scheduler/cron triggers.
+  - Per-monitor alert config: `webhook_url` + `webhook_secret_ref` (`^[A-Z0-9_]+$`) on `MonitorSchedule`, create/PATCH requests (tri-state webhook PATCH), and Workbench create-form fields; secret resolution `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` (org-namespaced) → per-call secret → `SERVICECORE_WEBHOOK_SECRET` → unsigned, fail-closed on unresolvable refs.
+  - Alert durability: bounded retry (≤3 attempts, exponential backoff) inside `dispatch_webhook_alert`; `alert.delivered`/`alert.failed`/`monitor.run_failed` audit events under `system:monitor-scheduler`; `servicecore_monitor_runs_total{outcome}` and `servicecore_monitor_alert_failures_total` Prometheus counters derived from durable run records.
+  - Monitor run persistence: `monitor_runs` table + `GET /monitors/{monitor_id}/runs` (limit/offset), shared `execute_monitor_run` for manual and scheduled paths, Workbench run-history panel with `pruned` tombstones and next-run ETA.
+  - Audit retention: `prune_audits` store operation + `servicecore prune-audits --older-than` CLI deleting only unsigned, unreferenced, expired audits with event cascade and `monitor_runs.pruned` tombstones; `servicecore alert-replay <event_id>` CLI + `AuditStore.get_event_by_id` for webhook replay.
+  - SARIF CI: `.github/workflows/sarif-upload.yml` materializes an evals-corpus PDF fixture, produces a signed audit, exports SARIF 2.1.0, and uploads to GitHub Code Scanning.
+
 ## [0.1.0] - 2026-11-26
 
 ### Added

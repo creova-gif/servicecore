@@ -45,6 +45,16 @@ Response (`200 OK`):
 
 > **Note:** `POST /dev/token` returns `404 Not Found` whenever `SERVICECORE_DEV_MODE` is not `1`.
 
+### Scheduler Key (`X-Scheduler-Key`)
+
+`POST /monitors/run-due` accepts an `X-Scheduler-Key: <key>` header as an alternative to bearer auth for unattended schedulers (Cloud Scheduler, cron, systemd timers):
+
+```http
+X-Scheduler-Key: <key>
+```
+
+The presented key is compared (constant-time) against `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` environment variables; the env suffix is lowercased before matching, so provision org ids in lowercase (e.g. `SERVICECORE_SCHEDULER_KEY_ORG_PROD` resolves org `org_prod`). A match authenticates the request as that org. The header is consulted **only when no `Authorization` header is present**; bearer tokens always take precedence. Unknown or missing keys return `401 Unauthorized`. Provisioning is ops-side: one `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` env var per org.
+
 ---
 
 ## Endpoints
@@ -57,7 +67,7 @@ Response (`200 OK`):
 | `GET` | `/healthcheck` | None | Alias for `/healthz` returning `{"status": "ok"}`. |
 | `GET` | `/readyz` | None | Readiness probe; verifies SQLite connectivity (`SELECT 1;`) when `SQLiteAuditStore` is active (returns `503` on failure). |
 | `GET` | `/metrics` | None | Operational metrics snapshot (`total_audits`, `total_monitors`, `processed_stripe_events`, `uptime_seconds`). |
-| `GET` | `/metrics/prometheus` | None | Prometheus text-format (`text/plain; version=0.0.4; charset=utf-8`) scrape endpoint exposing `servicecore_audits_total`, `servicecore_monitors_total`, `servicecore_stripe_events_total`, and `servicecore_uptime_seconds`. |
+| `GET` | `/metrics/prometheus` | None | Prometheus text-format (`text/plain; version=0.0.4; charset=utf-8`) scrape endpoint exposing `servicecore_audits_total`, `servicecore_monitors_total`, `servicecore_stripe_events_total`, `servicecore_uptime_seconds`, `servicecore_monitor_runs_total{outcome}`, and `servicecore_monitor_alert_failures_total`. |
 | `POST` | `/dev/token` | None | Mints a dev bearer token for `org_dev` when `SERVICECORE_DEV_MODE=1` (otherwise `404`). |
 
 ### Audits & Chain of Custody
@@ -95,12 +105,13 @@ All export and publish endpoints execute `sign_bundle` and `verify_bundle` first
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `POST` | `/monitors` | Bearer | Create a recurring `MonitorSchedule` (`201 Created`). Body: `target_url` (SSRF-validated on write), `cadence_hours` (`1..720`, default `24`), `crawl`, `max_pages`, `max_pdfs`. |
+| `POST` | `/monitors` | Bearer | Create a recurring `MonitorSchedule` (`201 Created`). Body: `target_url` (SSRF-validated on write), `cadence_hours` (`1..720`, default `24`), `crawl`, `max_pages`, `max_pdfs`, optional `webhook_url` (SSRF-validated on write) and `webhook_secret_ref` (`^[A-Z0-9_]+$`, resolves `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>`). |
 | `GET` | `/monitors` | Bearer | List `MonitorSchedule` records for the authenticated `org_id`. Supports `limit` (`1..200`, default `50`) and `offset` (`>= 0`, default `0`). |
-| `PATCH` | `/monitors/{monitor_id}` | Bearer | Update a monitor's `enabled`, `cadence_hours`, or `crawl` settings. |
+| `PATCH` | `/monitors/{monitor_id}` | Bearer | Update a monitor's `enabled`, `cadence_hours`, `crawl`, `webhook_url`, or `webhook_secret_ref`. Webhook fields are tri-state: absent = keep, `null` = clear, value = set (`webhook_url` values are SSRF-validated). |
 | `DELETE` | `/monitors/{monitor_id}` | Bearer | Delete a monitor scoped to the authenticated `org_id`, returning `{"deleted": true}`. |
-| `POST` | `/monitors/{monitor_id}/run` | Bearer | Execute an immediate scan for `monitor_id`, diff against its `baseline_audit_id`, and return `MonitorRunResult`. |
-| `POST` | `/monitors/run-due` | Bearer | Execute all due monitors for the authenticated `org_id`. Optional body: `{"webhook_url": "https://..."}` (SSRF-validated). Rate-limited. |
+| `GET` | `/monitors/{monitor_id}/runs` | Bearer | List persisted `MonitorRunRecord` rows for a monitor, newest first (`run_outcome`, `audit_id`, `alert_outcome`, `pruned` tombstone, `error_detail`). Supports `limit` (`1..200`, default `50`) and `offset` (`>= 0`, default `0`). |
+| `POST` | `/monitors/{monitor_id}/run` | Bearer | Execute an immediate scan for `monitor_id`, diff against its `baseline_audit_id`, persist a `MonitorRunRecord`, dispatch configured alerts, and return `MonitorRunResult`. |
+| `POST` | `/monitors/run-due` | Bearer or `X-Scheduler-Key` | Execute due monitors for the org (bounded by `max_runs`, default `10`), persisting a `MonitorRunRecord` per monitor with per-monitor failure isolation. Optional body: `{"webhook_url": "https://..."}` (SSRF-validated; overrides stored per-monitor webhook config for this sweep). Returns `DueMonitorsResult` (`results`, `truncated`, `remaining_due`). Rate-limited. |
 
 ### Billing
 
@@ -112,13 +123,32 @@ All export and publish endpoints execute `sign_bundle` and `verify_bundle` first
 
 ## Webhook Security
 
-When `run-due` dispatches regression alerts (`new_regressions > 0`), ServiceCore validates `webhook_url` against SSRF (`validate_public_url`) and sends a `POST` request with canonical JSON (`sort_keys=True`, compact separators) and the following headers:
+### Per-Monitor Alert Configuration
+
+Each `MonitorSchedule` can store its own alert destination via `webhook_url` + `webhook_secret_ref` (set at create time or via `PATCH /monitors/{monitor_id}`). A per-call `webhook_url` on `POST /monitors/run-due` overrides the stored config for every monitor in that sweep. Signing-secret resolution is fail-closed:
+
+1. `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` where `<ORG>` is the monitor's org_id normalized to uppercase with non-alphanumerics folded to `_`, and `<REF>` is the monitor's `webhook_secret_ref` (charset `[A-Z0-9_]+`), or
+2. the `webhook_secret` / `--webhook-secret` argument when supplied, or
+3. the global `SERVICECORE_WEBHOOK_SECRET`, or
+4. unsigned delivery.
+
+If a monitor configures `webhook_secret_ref` but the corresponding env var is unset, the alert is **not sent** — the run records `alert_outcome="failed"` and an `alert.failed` event with a `reason` is persisted (fail-closed on ref miss).
+
+### Delivery, Retry & Audit Events
+
+When a monitor run detects `new_regressions > 0`, ServiceCore validates `webhook_url` against SSRF (`validate_public_url`) and POSTs the alert with up to **3 total attempts** (exponential backoff on transport errors and non-2xx; `SSRFBlockedError` fails immediately without retry). Every attempt outcome is persisted:
+
+- `alert.delivered` / `alert.failed` `AuditEvent`s under `actor_sub="system:monitor-scheduler"`, keyed to the run's real `audit_id`, with JSON `detail` = `{payload, webhook_url, attempts, signed}` (+ `reason` on failure).
+- Failed monitor executions write `monitor_runs` rows with `run_outcome="failed"` and a `monitor.run_failed` event keyed to `audit_id="monitor:{monitor_id}"`.
+- These events appear in `GET /audits/{audit_id}/events` for the producing audit and can be replayed with `servicecore alert-replay <event_id> --db-path <db>` (see OPERATIONS.md).
+
+Deliveries send canonical JSON (`sort_keys=True`, compact separators) and the following headers:
 
 | Header | Description |
 | --- | --- |
 | `X-ServiceCore-Event` | Event type identifier (`monitor.regression`). |
 | `X-ServiceCore-Timestamp` | Unix timestamp (seconds) when the webhook was dispatched. Used with `X-ServiceCore-Signature-256` to enforce replay-window protection. |
-| `X-ServiceCore-Signature-256` | HMAC-SHA256 signature formatted as `sha256=<hex_digest>` over `<timestamp>.<raw_body>` (or `<raw_body>` when `timestamp_header` is omitted), computed with `SERVICECORE_WEBHOOK_SECRET` (omitted if no secret is configured). |
+| `X-ServiceCore-Signature-256` | HMAC-SHA256 signature formatted as `sha256=<hex_digest>` over `<timestamp>.<raw_body>` (or `<raw_body>` when `timestamp_header` is omitted), computed with the resolved secret from the chain above (omitted when unsigned). |
 
 ### Verifying Signatures
 
