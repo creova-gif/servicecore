@@ -117,7 +117,7 @@ Copy [`.env.example`](.env.example) (and [`workbench/.env.example`](workbench/.e
 | `SERVICECORE_RATE_LIMIT_PER_MINUTE` | Optional per-tenant sliding-window rate limit (requests/min) for scan endpoints | `60` |
 | `SERVICECORE_ENABLE_DOCS` | Set to `1` to expose interactive OpenAPI docs (`/docs`, `/redoc`); `0` to disable | `1` |
 | `SERVICECORE_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for outbound webhook alerts (`X-ServiceCore-Signature-256`); fallback when no per-monitor `webhook_secret_ref` resolves | `""` |
-| `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` | Per-monitor webhook signing secret selected by a monitor's `webhook_secret_ref` (`^[A-Z0-9_]+$`) and org_id (`<ORG>` normalized uppercase, non-alphanumerics → `_`) | `""` |
+| `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` | Per-monitor webhook signing secret selected by a monitor's `webhook_secret_ref` (`^[A-Z0-9_]+$`) and org_id (`<ORG>` = uppercase hex of the org_id UTF-8 bytes) | `""` |
 | `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` | Scheduler key for `POST /monitors/run-due` via `X-Scheduler-Key`, scoped to the named org | `""` |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for `POST /webhooks/stripe` signature verification | `""` |
 | `ANTHROPIC_API_KEY` | Anthropic API key for `ClaudeSynthesizer` (uses deterministic templates if unset) | `""` |

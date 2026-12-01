@@ -127,7 +127,7 @@ All export and publish endpoints execute `sign_bundle` and `verify_bundle` first
 
 Each `MonitorSchedule` can store its own alert destination via `webhook_url` + `webhook_secret_ref` (set at create time or via `PATCH /monitors/{monitor_id}`). A per-call `webhook_url` on `POST /monitors/run-due` overrides the stored config for every monitor in that sweep. Signing-secret resolution is fail-closed:
 
-1. `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` where `<ORG>` is the monitor's org_id normalized to uppercase with non-alphanumerics folded to `_`, and `<REF>` is the monitor's `webhook_secret_ref` (charset `[A-Z0-9_]+`), or
+1. `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` where `<ORG>` is the uppercase hex encoding of the monitor's org_id UTF-8 bytes (injective — distinct org_ids never collide; compute via `python -c "print('ORG_ID'.encode().hex().upper())"`), and `<REF>` is the monitor's `webhook_secret_ref` (charset `[A-Z0-9_]+`), or
 2. the `webhook_secret` / `--webhook-secret` argument when supplied, or
 3. the global `SERVICECORE_WEBHOOK_SECRET`, or
 4. unsigned delivery.

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from servicecore.alerts import (
     RegressionAlertPayload,
+    _monitor_secret_env_name,
     build_regression_alert,
     dispatch_webhook_alert,
     execute_monitor_run,
@@ -694,10 +695,30 @@ def test_run_due_monitors_max_runs_reports_truncation() -> None:
     assert report.remaining_due == 1
 
 
+def test_monitor_secret_env_name_is_injective_across_org_ids() -> None:
+    # Distinct tenant identities must never share a webhook-secret env var:
+    # separator/case variants and org/ref boundary shifts all stay distinct.
+    names = {
+        _monitor_secret_env_name(org, ref)
+        for org, ref in [
+            ("org-a", "HOOK"),
+            ("org_a", "HOOK"),
+            ("Org A", "HOOK"),
+            ("org", "_HOOK"),
+            ("org-", "A_HOOK"),
+            ("org-a", "HOOK_2"),
+        ]
+    }
+    assert len(names) == 6
+    assert _monitor_secret_env_name("org-a", "HOOK") == (
+        "SERVICECORE_WEBHOOK_SECRET_6F72672D61_HOOK"
+    )
+
+
 def test_execute_monitor_run_per_monitor_webhook_fail_closed_secret_ref(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("SERVICECORE_WEBHOOK_SECRET_ORG_A_SVC_MISSING_SECRET", raising=False)
+    monkeypatch.delenv("SERVICECORE_WEBHOOK_SECRET_6F72672D61_SVC_MISSING_SECRET", raising=False)
     store = InMemoryAuditStore()
     t0 = datetime(2026, 2, 3, 0, 0, tzinfo=UTC)
 
@@ -758,7 +779,7 @@ def test_execute_monitor_run_per_monitor_webhook_fail_closed_secret_ref(
 def test_execute_monitor_run_per_monitor_webhook_delivers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET_ORG_A_SVC_MONITOR_SECRET", "s3cret")
+    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET_6F72672D61_SVC_MONITOR_SECRET", "s3cret")
     store = InMemoryAuditStore()
     t0 = datetime(2026, 2, 4, 0, 0, tzinfo=UTC)
 
@@ -822,7 +843,7 @@ def test_execute_monitor_run_per_monitor_webhook_delivers(
 def test_execute_monitor_run_alert_retries_and_records_events(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET_ORG_A_SVC_RETRY_SECRET", "retry-secret")
+    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET_6F72672D61_SVC_RETRY_SECRET", "retry-secret")
     store = InMemoryAuditStore()
     t0 = datetime(2026, 2, 5, 0, 0, tzinfo=UTC)
 

@@ -332,11 +332,18 @@ def create_app(
                         )
                 except ValueError:
                     pass
-            if response is None and len(await request.body()) > _MAX_REQUEST_BODY_BYTES:
-                response = JSONResponse(
-                    status_code=413,
-                    content={"detail": "Request body exceeds 1 MiB limit"},
-                )
+            if response is None:
+                body = bytearray()
+                async for chunk in request.stream():
+                    body.extend(chunk)
+                    if len(body) > _MAX_REQUEST_BODY_BYTES:
+                        response = JSONResponse(
+                            status_code=413,
+                            content={"detail": "Request body exceeds 1 MiB limit"},
+                        )
+                        break
+                if response is None:
+                    request._body = bytes(body)
         if response is None:
             response = await call_next(request)
         duration_ms = round((time.monotonic() - start) * 1000.0, 3)

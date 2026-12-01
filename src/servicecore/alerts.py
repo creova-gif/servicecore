@@ -5,7 +5,6 @@ import hmac
 import json
 import logging
 import os
-import re
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -185,11 +184,13 @@ class DueMonitorsResult(BaseModel):
 def _monitor_secret_env_name(org_id: str, ref: str) -> str:
     """Per-org webhook secret env name: SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>.
 
-    Org ids are normalized to uppercase with non-alphanumerics folded to ``_``
-    (same convention as SERVICECORE_SCHEDULER_KEY_<ORG_ID>), so a tenant cannot
-    reference another tenant's secret env var by guessing a ref.
+    ``<ORG>`` is the uppercase hex encoding of the UTF-8 org_id. Hex is injective
+    (distinct org_ids always produce distinct env names) and uses only
+    ``[0-9A-F]``, so it cannot collide with the ``[A-Z0-9_]+`` ref charset or fold
+    case/separator variants like ``org-a``/``org_a``/``Org A`` into one name.
+    Compute it with ``python -c "print('ORG_ID'.encode().hex().upper())"``.
     """
-    org_suffix = re.sub(r"[^A-Za-z0-9]", "_", org_id).upper()
+    org_suffix = org_id.encode("utf-8").hex().upper()
     return f"SERVICECORE_WEBHOOK_SECRET_{org_suffix}_{ref}"
 
 
