@@ -1069,3 +1069,78 @@ def test_run_due_monitors_isolation_belt_records_failed_run(
     persisted = store.list_monitor_runs("org-a", "mon-belt")
     assert len(persisted) == 1
     assert persisted[0].run_outcome == "failed"
+
+
+def test_execute_monitor_run_preserves_concurrent_monitor_patch() -> None:
+    """A PATCH landing mid-run must not be reverted by the run's monitor write."""
+    store = InMemoryAuditStore()
+    monitor = MonitorSchedule(
+        monitor_id="mon-race",
+        org_id="org-a",
+        target_url="https://example.com/race",
+        cadence_hours=24,
+        last_run_at_utc=None,
+        enabled=True,
+    )
+    store.save_monitor(monitor)
+
+    class _MutatingScanner:
+        def scan(self, target: str) -> list[FindingEvidence]:
+            # Simulate a concurrent PATCH /monitors/{id} during the audit.
+            store.save_monitor(
+                monitor.model_copy(
+                    update={"enabled": False, "cadence_hours": 99, "max_pages": 7}
+                )
+            )
+            return []
+
+    result = execute_monitor_run(
+        store,
+        monitor,
+        scanner=_MutatingScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+
+    persisted = store.get_monitor("org-a", "mon-race")
+    assert persisted is not None
+    assert persisted.enabled is False
+    assert persisted.cadence_hours == 99
+    assert persisted.max_pages == 7
+    assert result.audit is not None
+    assert persisted.baseline_audit_id == result.audit.audit_id
+    assert persisted.last_run_at_utc is not None
+
+
+def test_execute_monitor_run_failure_preserves_concurrent_monitor_patch() -> None:
+    """The failure path must also merge onto the freshest monitor, not the snapshot."""
+    store = InMemoryAuditStore()
+    monitor = MonitorSchedule(
+        monitor_id="mon-race-fail",
+        org_id="org-a",
+        target_url="https://example.com/race-fail",
+        cadence_hours=24,
+        last_run_at_utc=None,
+        enabled=True,
+    )
+    store.save_monitor(monitor)
+
+    class _MutatingFailScanner:
+        def scan(self, target: str) -> list[FindingEvidence]:
+            store.save_monitor(
+                monitor.model_copy(update={"enabled": False, "webhook_url": "https://93.184.216.34/hook"})
+            )
+            raise ScannerError("boom")
+
+    result = execute_monitor_run(
+        store,
+        monitor,
+        scanner=_MutatingFailScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+
+    assert result.error is not None
+    persisted = store.get_monitor("org-a", "mon-race-fail")
+    assert persisted is not None
+    assert persisted.enabled is False
+    assert persisted.webhook_url == "https://93.184.216.34/hook"
+    assert persisted.last_run_at_utc is not None

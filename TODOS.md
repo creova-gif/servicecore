@@ -33,3 +33,24 @@ Deferred work surfaced by reviews. Each entry records its decision ID and why it
 - **Cons:** needs run-id propagation or upsert-by-run-id semantics.
 - **Context:** `src/servicecore/alerts.py` `execute_monitor_run` (~L270 placeholder, ~L466 belt).
 - **Effort:** human S / CC S.
+
+## T7 — Post-run exceptions can escape the failure path (P3, adversarial review 2026-12-01)
+- **What:** In `execute_monitor_run`, exceptions raised after `run_audit` returns (bundle `save`, `diff_bundles`, monitor merge, alert dispatch bookkeeping) are not caught by the audit try/except — they propagate to the `run_due_monitors` isolation belt, which writes a *second* failed `monitor_runs` row for a run whose audit bundle was already persisted, and a delivered alert may lack its `alert.delivered`/`alert.failed` event.
+- **Why:** Edge case, but produces phantom failure rows and forensic gaps; overlaps T4 (duplicate run rows).
+- **Pros:** wrap the post-scan section so post-run failures update the existing run row instead of adding a new one.
+- **Cons:** needs care not to mask real errors.
+- **Context:** `src/servicecore/alerts.py` `execute_monitor_run` (~L296-420); belt at `run_due_monitors` (~L484).
+- **Effort:** human S / CC S.
+
+## T8 — `monitor_runs` has no retention bound (P3, adversarial review 2026-12-01)
+- **What:** `monitor_runs` grows unboundedly — failed rows are never tombstoned, `count_monitor_runs` scans per dashboard scrape, and there is no prune path analogous to `prune_audits`.
+- **Why:** Long-lived deployments accumulate run history indefinitely; Workbench run-history queries degrade.
+- **Pros:** age/count-based prune (respecting `pruned` tombstones) keeps the table bounded.
+- **Cons:** retention policy decision (how long to keep run rows vs audit bundles).
+- **Context:** `src/servicecore/store.py` `save_monitor_run`/`list_monitor_runs`; `prune_audits` is the model.
+- **Effort:** human S / CC S.
+
+## T9 — Minor hardening notes from adversarial review (P4, 2026-12-01)
+- **What:** Consolidated low-severity items: (a) `monitor:{id}` synthetic `audit_id` events (`monitor.run_failed`, `alert.*`) are unreachable via `GET /audits/{id}/events`; (b) `servicecore audit-prune --older-than` huge durations raise uncaught `OverflowError`; (c) Workbench monitor run-history cache never refreshes on expand/run-due; (d) `InMemoryAuditStore` vs `SQLiteAuditStore` list ordering/pagination semantics drift; (e) scheduler `run-due` sweeps share the tenant API rate-limit bucket — a busy org can 429 its own scheduler; (f) webhook SSRF DNS-rebinding TOCTOU persists (validated hostname can re-resolve to a private IP at connect time) — wider blast radius now that stored monitor webhooks fire on cadence.
+- **Why:** Each is low-impact; (f) is the only security-relevant one and is inherent to hostname-based SSRF checks without IP pinning.
+- **Effort:** human S each / CC XS–S.

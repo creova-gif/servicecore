@@ -18,6 +18,8 @@ from servicecore.github_publisher import publish_bundle_to_github
 from servicecore.schemas import (
     AuditBundle,
     FindingEvidence,
+    MonitorRunRecord,
+    MonitorSchedule,
     RemediationPatch,
     UnsignedFindingError,
 )
@@ -1025,3 +1027,77 @@ def test_create_app_rejects_duplicate_scheduler_key_values(
     monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGTWO", "shared-key")
     with pytest.raises(RuntimeError, match="Duplicate scheduler key"):
         create_app(auth_secret=_AUTH_SECRET)
+
+
+def test_create_audit_rejects_non_http_target() -> None:
+    """POST /audits must not accept local paths or non-http schemes (file read / SSRF)."""
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+        scanner=_MockScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers = _auth_header("org-a", sub="alice")
+
+    for bad_target in (
+        "/etc/passwd.pdf",
+        "file:///etc/passwd.pdf",
+        "ftp://example.com/x.pdf",
+        "notaurl",
+        "//example.com/x.pdf",
+    ):
+        resp = client.post("/audits", json={"target_url": bad_target}, headers=headers)
+        assert resp.status_code == 400, bad_target
+
+
+def test_delete_audit_referenced_as_monitor_baseline_conflicts() -> None:
+    """DELETE /audits/{id} must refuse audits used as a monitor baseline."""
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+        scanner=_MockScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers = _auth_header("org-a", sub="alice")
+
+    create_resp = client.post(
+        "/audits", json={"target_url": "https://example.com"}, headers=headers
+    )
+    assert create_resp.status_code == 201
+    audit_id = create_resp.json()["audit_id"]
+
+    store = app.state.store
+    store.save_monitor(
+        MonitorSchedule(
+            monitor_id="mon-baseline",
+            org_id="org-a",
+            target_url="https://example.com",
+            cadence_hours=24,
+            baseline_audit_id=audit_id,
+        )
+    )
+    store.save_monitor_run(
+        MonitorRunRecord(
+            run_id="run-tomb-1",
+            org_id="org-a",
+            monitor_id="mon-baseline",
+            run_at_utc=datetime.now(UTC),
+            run_outcome="success",
+            audit_id=audit_id,
+        )
+    )
+
+    blocked = client.delete(f"/audits/{audit_id}", headers=headers)
+    assert blocked.status_code == 409
+    assert store.get("org-a", audit_id) is not None
+
+    # Deleting the monitor frees the audit; run rows are tombstoned.
+    assert client.delete("/monitors/mon-baseline", headers=headers).status_code == 200
+    deleted = client.delete(f"/audits/{audit_id}", headers=headers)
+    assert deleted.status_code == 200
+    assert store.get("org-a", audit_id) is None
+    runs = store.list_monitor_runs("org-a", "mon-baseline")
+    assert len(runs) == 1
+    assert runs[0].pruned is True

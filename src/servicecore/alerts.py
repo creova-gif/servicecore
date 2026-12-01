@@ -263,6 +263,25 @@ def _record_alert_event(
     )
 
 
+def _persist_monitor_run_state(
+    store: AuditStore,
+    monitor: MonitorSchedule,
+    updates: dict[str, object],
+) -> MonitorSchedule | None:
+    """Write run-owned fields onto the freshest stored monitor.
+
+    Re-fetches before saving so a concurrent PATCH (disable, cadence, webhook
+    change) is not silently reverted by the stale pre-run snapshot. Returns the
+    merged monitor, or None when the monitor was deleted mid-run.
+    """
+    fresh = store.get_monitor(monitor.org_id, monitor.monitor_id)
+    if fresh is None:
+        return None
+    merged = fresh.model_copy(update=updates)
+    store.save_monitor(merged)
+    return merged
+
+
 def execute_monitor_run(
     store: AuditStore,
     monitor: MonitorSchedule,
@@ -304,8 +323,9 @@ def execute_monitor_run(
         )
     except Exception as exc:
         run_record.error_detail = str(exc)[:500]
-        updated_monitor = monitor.model_copy(update={"last_run_at_utc": current_now})
-        store.save_monitor(updated_monitor)
+        updated_monitor = _persist_monitor_run_state(
+            store, monitor, {"last_run_at_utc": current_now}
+        ) or monitor
         store.save_monitor_run(run_record)
         store.record_event(
             AuditEvent(
@@ -335,13 +355,14 @@ def execute_monitor_run(
         if baseline is not None:
             diff = diff_bundles(baseline, scoped_bundle)
 
-    updated_monitor = monitor.model_copy(
-        update={
+    updated_monitor = _persist_monitor_run_state(
+        store,
+        monitor,
+        {
             "baseline_audit_id": scoped_bundle.audit_id,
             "last_run_at_utc": current_now,
-        }
-    )
-    store.save_monitor(updated_monitor)
+        },
+    ) or monitor
 
     run_record.run_outcome = "success"
     run_record.audit_id = scoped_bundle.audit_id

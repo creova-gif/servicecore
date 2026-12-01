@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, status
@@ -503,6 +504,12 @@ def create_app(
         _enforce_rate_limit(request, tenant.org_id)
         active_scanner: ScannerBackend | None = getattr(request.app.state, "scanner", None)
         active_synth: ClaudeSynthesizer | None = getattr(request.app.state, "synthesizer", None)
+        target_parsed = urlparse(body.target_url.strip())
+        if target_parsed.scheme.lower() not in ("http", "https") or not target_parsed.hostname:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="target_url must be an http(s) URL",
+            )
         try:
             bundle = run_audit(
                 body.target_url,
@@ -584,8 +591,24 @@ def create_app(
         tenant: CurrentTenant,
     ) -> DeleteResponse:
         active_store: AuditStore = request.app.state.store
+        offset = 0
+        while True:
+            monitor_page = active_store.list_monitors_for_org(
+                tenant.org_id, limit=200, offset=offset
+            )
+            if not monitor_page:
+                break
+            if any(m.baseline_audit_id == audit_id for m in monitor_page):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Audit is referenced as a monitor baseline; delete or re-baseline the monitor first",
+                )
+            if len(monitor_page) < 200:
+                break
+            offset += 200
         if not active_store.delete_audit(tenant.org_id, audit_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audit not found")
+        active_store.mark_monitor_runs_pruned(tenant.org_id, audit_id)
         return DeleteResponse(deleted=True)
 
     @app.get("/audits/{audit_id}/diff", response_model=DiffReport)

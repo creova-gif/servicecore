@@ -75,10 +75,10 @@ The presented key is compared (constant-time) against `SERVICECORE_SCHEDULER_KEY
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/audits` | Bearer | List `AuditBundle` records for the authenticated `org_id`. Supports `limit` (`1..200`, default `50`) and `offset` (`>= 0`, default `0`). |
-| `POST` | `/audits` | Bearer | Run a new web/PDF accessibility audit (`201 Created`). Body: `target_url`, `audit_price_usd` (`1500.0`), `crawl` (`false`), `max_pages` (`5`), `max_pdfs` (`5`). Rate-limited. |
+| `POST` | `/audits` | Bearer | Run a new web/PDF accessibility audit (`201 Created`). Body: `target_url` (must be an `http(s)` URL — local paths and other schemes rejected with `400`), `audit_price_usd` (`1500.0`), `crawl` (`false`), `max_pages` (`5`), `max_pdfs` (`5`). Rate-limited. |
 | `GET` | `/audits/{audit_id}` | Bearer | Fetch a single `AuditBundle` scoped to the authenticated `org_id`. |
 | `GET` | `/audits/{audit_id}/summary` | Bearer | Return lightweight `AuditSummary` executive counts (`total_findings`, review status counts, `critical_count`, `serious_count`, `signed`, `evidence_digest`, telemetry) without full findings payloads. |
-| `DELETE` | `/audits/{audit_id}` | Bearer | Delete an audit scoped to the authenticated `org_id`, returning `{"deleted": true}`. |
+| `DELETE` | `/audits/{audit_id}` | Bearer | Delete an audit scoped to the authenticated `org_id`, returning `{"deleted": true}`. Returns `409 Conflict` when the audit is referenced as a monitor's `baseline_audit_id`; monitor run rows pointing at the deleted audit are tombstoned (`pruned`). |
 | `GET` | `/audits/{audit_id}/events` | Bearer | Return chronological immutable `AuditEvent` chain-of-custody entries (`finding.reviewed`, `finding.bulk_reviewed`, `audit.exported`, `audit.exported_pdf`, `audit.published_github`). Supports `limit` (`1..200`, default `50`) and `offset` (`>= 0`, default `0`). |
 | `GET` | `/audits/{audit_id}/diff` | Bearer | Compare `audit_id` against query parameter `baseline_id` (`?baseline_id=...`), returning a `DiffReport` (`new_regressions`, `resolved`, `persisting`, `reopened`). |
 
@@ -179,7 +179,7 @@ When `timestamp_header` is provided, `verify_webhook_signature` rejects non-inte
 | `400` | Bad Request | Scanner execution failure (`ScannerError`), invalid Stripe signature, malformed webhook JSON, or missing Stripe event `id`. |
 | `401` | Unauthorized | Missing `Authorization: Bearer` header, invalid token format, bad HMAC signature, or expired `exp` claim. |
 | `404` | Not Found | Audit, finding, monitor, or baseline audit does not exist (or belongs to another `org_id`), or `POST /dev/token` called when `SERVICECORE_DEV_MODE != 1`. |
-| `409` | Conflict | Export or publish attempted while findings remain `PENDING`, or bundle digest verification failed. |
+| `409` | Conflict | Export or publish attempted while findings remain `PENDING`, bundle digest verification failed, or `DELETE /audits/{audit_id}` targeted an audit referenced as a monitor baseline. |
 | `413` | Payload Too Large | Request body exceeds the 1 MiB (`1,048,576` bytes) limit. |
 | `422` | Unprocessable Content | Request schema validation failure, SSRF-blocked target/webhook URL, unsafe HTML in `edited_after_snippet`, or patch-binding mismatch. |
 | `429` | Too Many Requests | Sliding-window rate limit exceeded on `POST /audits`, `POST /monitors/{monitor_id}/run`, or `POST /monitors/run-due`. Includes a `Retry-After` header (seconds). |
