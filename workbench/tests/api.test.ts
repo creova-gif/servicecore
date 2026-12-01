@@ -15,6 +15,7 @@ import {
   fetchAuditDiff,
   fetchAuditEvents,
   fetchAudits,
+  fetchMonitorRuns,
   fetchMonitors,
   getApiBaseUrl,
   patchFindingReview,
@@ -27,6 +28,8 @@ import type {
   AuditBundle,
   AuditEvent,
   DiffReport,
+  DueMonitorsResult,
+  MonitorRunRecord,
   MonitorRunResult,
   MonitorSchedule,
   PublishGitHubResponse,
@@ -447,6 +450,8 @@ describe("monitor API client functions", () => {
       baseline_audit_id: null,
       last_run_at_utc: null,
       enabled: true,
+      webhook_url: null,
+      webhook_secret_ref: null,
       ...overrides,
     };
   }
@@ -514,6 +519,8 @@ describe("monitor API client functions", () => {
       }),
       audit: bundle,
       diff,
+      run_record: null,
+      error: null,
     };
     const calls = mockFetch(() => Response.json(payload, { status: 200 }));
 
@@ -527,17 +534,22 @@ describe("monitor API client functions", () => {
 
   it("runDueMonitors sends POST /monitors/run-due with bearer token and optional webhook_url", async () => {
     const bundle = makeAuditBundle({ audit_id: "aud_due_1" });
-    const payload: MonitorRunResult[] = [
-      {
-        monitor: makeMonitor({
-          monitor_id: "mon_due_1",
-          baseline_audit_id: "aud_due_1",
-          last_run_at_utc: "2026-11-26T08:30:00Z",
-        }),
-        audit: bundle,
-        diff: null,
-      },
-    ];
+    const runResult: MonitorRunResult = {
+      monitor: makeMonitor({
+        monitor_id: "mon_due_1",
+        baseline_audit_id: "aud_due_1",
+        last_run_at_utc: "2026-11-26T08:30:00Z",
+      }),
+      audit: bundle,
+      diff: null,
+      run_record: null,
+      error: null,
+    };
+    const payload: DueMonitorsResult = {
+      results: [runResult],
+      truncated: false,
+      remaining_due: 0,
+    };
     const calls = mockFetch(() => Response.json(payload, { status: 200 }));
 
     const resWithoutWebhook = await runDueMonitors("tok_due_1");
@@ -600,6 +612,84 @@ describe("monitor API client functions", () => {
     assert.equal(calls[0].init?.method, "DELETE");
     const headers = new Headers(calls[0].init?.headers);
     assert.equal(headers.get("Authorization"), "Bearer tok_mon_del");
+  });
+
+  it("fetchMonitorRuns sends GET /monitors/:id/runs with limit/offset query", async () => {
+    const runs: MonitorRunRecord[] = [
+      {
+        run_id: "run-1",
+        org_id: "org_abc",
+        monitor_id: "mon/1",
+        run_at_utc: "2026-11-26T08:00:00Z",
+        run_outcome: "success",
+        audit_id: "aud_1",
+        alert_outcome: "delivered",
+        pruned: false,
+        error_detail: null,
+      },
+      {
+        run_id: "run-0",
+        org_id: "org_abc",
+        monitor_id: "mon/1",
+        run_at_utc: "2026-11-25T08:00:00Z",
+        run_outcome: "failed",
+        audit_id: null,
+        alert_outcome: "none",
+        pruned: true,
+        error_detail: "scanner timeout",
+      },
+    ];
+    const calls = mockFetch(() => Response.json(runs, { status: 200 }));
+
+    const res = await fetchMonitorRuns("mon/1", "tok_runs", {
+      limit: 20,
+      offset: 5,
+    });
+    assert.deepEqual(res, runs);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/monitors/mon%2F1/runs?limit=20&offset=5",
+    );
+    assert.equal(calls[0].init?.method, "GET");
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_runs");
+  });
+
+  it("createMonitor sends webhook_url and webhook_secret_ref when provided", async () => {
+    const monitor = makeMonitor({
+      webhook_url: "https://hooks.example.com/svc",
+      webhook_secret_ref: "ACME_INCIDENTS",
+    });
+    const calls = mockFetch(() => Response.json(monitor, { status: 201 }));
+
+    const res = await createMonitor("https://acme.ca", "tok_mon_wh", {
+      webhookUrl: "https://hooks.example.com/svc",
+      webhookSecretRef: "ACME_INCIDENTS",
+    });
+    assert.deepEqual(res, monitor);
+    assert.equal(
+      calls[0].init?.body,
+      JSON.stringify({
+        target_url: "https://acme.ca",
+        webhook_url: "https://hooks.example.com/svc",
+        webhook_secret_ref: "ACME_INCIDENTS",
+      }),
+    );
+  });
+
+  it("updateMonitor sends null webhook fields to clear stored values", async () => {
+    const updated = makeMonitor({ monitor_id: "mon/1" });
+    const calls = mockFetch(() => Response.json(updated, { status: 200 }));
+
+    await updateMonitor(
+      "mon/1",
+      { webhook_url: null, webhook_secret_ref: null },
+      "tok_mon_clear",
+    );
+    assert.equal(
+      calls[0].init?.body,
+      JSON.stringify({ webhook_url: null, webhook_secret_ref: null }),
+    );
   });
 });
 

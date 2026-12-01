@@ -18,6 +18,8 @@ from servicecore.github_publisher import publish_bundle_to_github
 from servicecore.schemas import (
     AuditBundle,
     FindingEvidence,
+    MonitorRunRecord,
+    MonitorSchedule,
     RemediationPatch,
     UnsignedFindingError,
 )
@@ -817,3 +819,285 @@ def test_monitor_run_sets_baseline_and_computes_diff() -> None:
     assert [item["component_fingerprint"] for item in run2["diff"]["persistent"]] == [
         "fp-persist"
     ]
+
+    # Regression contract (Wave 19 D2): run_record pins the preserved shape —
+    # success outcome, linked audit_id, monitor scoping, no error.
+    for run in (run1, run2):
+        record = run["run_record"]
+        assert record["run_outcome"] == "success"
+        assert record["audit_id"] == run["audit"]["audit_id"]
+        assert record["monitor_id"] == monitor_id
+        assert record["org_id"] == "org-a"
+        assert record["alert_outcome"] == "none"
+        assert run["error"] is None
+
+
+def test_monitor_webhook_fields_create_and_tri_state_patch() -> None:
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+    )
+    client = TestClient(app)
+    headers = _auth_header("org-a", sub="alice")
+    public_hook = "https://93.184.216.34/hook"
+
+    # Create with webhook fields
+    create_resp = client.post(
+        "/monitors",
+        json={
+            "target_url": "https://example.com",
+            "webhook_url": public_hook,
+            "webhook_secret_ref": "SVC_HOOK_SECRET",
+        },
+        headers=headers,
+    )
+    assert create_resp.status_code == 201
+    monitor = create_resp.json()
+    assert monitor["webhook_url"] == public_hook
+    assert monitor["webhook_secret_ref"] == "SVC_HOOK_SECRET"
+    monitor_id = monitor["monitor_id"]
+
+    # SSRF-blocked webhook_url rejected on create
+    bad_create = client.post(
+        "/monitors",
+        json={"target_url": "https://example.com", "webhook_url": "http://127.0.0.1/hook"},
+        headers=headers,
+    )
+    assert bad_create.status_code == 422
+
+    # PATCH unrelated field keeps webhook_url (absent = unchanged)
+    patch_cadence = client.patch(
+        f"/monitors/{monitor_id}",
+        json={"cadence_hours": 48},
+        headers=headers,
+    )
+    assert patch_cadence.status_code == 200
+    assert patch_cadence.json()["webhook_url"] == public_hook
+    assert patch_cadence.json()["cadence_hours"] == 48
+
+    # PATCH explicit null clears webhook_url
+    patch_clear = client.patch(
+        f"/monitors/{monitor_id}",
+        json={"webhook_url": None},
+        headers=headers,
+    )
+    assert patch_clear.status_code == 200
+    assert patch_clear.json()["webhook_url"] is None
+    # secret_ref untouched by that patch
+    assert patch_clear.json()["webhook_secret_ref"] == "SVC_HOOK_SECRET"
+
+    # PATCH invalid webhook_url -> 422
+    patch_bad = client.patch(
+        f"/monitors/{monitor_id}",
+        json={"webhook_url": "http://169.254.169.254/latest"},
+        headers=headers,
+    )
+    assert patch_bad.status_code == 422
+
+    # PATCH secret_ref null clears it
+    patch_secret = client.patch(
+        f"/monitors/{monitor_id}",
+        json={"webhook_secret_ref": None},
+        headers=headers,
+    )
+    assert patch_secret.status_code == 200
+    assert patch_secret.json()["webhook_secret_ref"] is None
+
+
+def test_get_monitor_runs_endpoint_pagination_and_scoping() -> None:
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+    )
+    client = TestClient(app)
+    headers_a = _auth_header("org-a", sub="alice")
+    headers_b = _auth_header("org-b", sub="bob")
+
+    create_resp = client.post(
+        "/monitors",
+        json={"target_url": "https://example.com"},
+        headers=headers_a,
+    )
+    assert create_resp.status_code == 201
+    monitor_id = create_resp.json()["monitor_id"]
+
+    # Unknown monitor -> 404
+    missing = client.get("/monitors/mon-nope/runs", headers=headers_a)
+    assert missing.status_code == 404
+
+    # Org B cannot see org A's monitor runs
+    cross = client.get(f"/monitors/{monitor_id}/runs", headers=headers_b)
+    assert cross.status_code == 404
+
+    # Empty history before any run
+    empty = client.get(f"/monitors/{monitor_id}/runs", headers=headers_a)
+    assert empty.status_code == 200
+    assert empty.json() == []
+
+
+def test_run_due_scheduler_key_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGSCHED", "sched-key-1")
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGOTHER", "sched-key-2")
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+    )
+    client = TestClient(app)
+
+    # Provision a monitor for the scheduler org via normal bearer auth
+    bearer = _auth_header("orgsched", sub="ops")
+    create_resp = client.post(
+        "/monitors",
+        json={"target_url": "https://example.com"},
+        headers=bearer,
+    )
+    assert create_resp.status_code == 201
+
+    # No credentials -> 401
+    assert client.post("/monitors/run-due", json={}).status_code == 401
+
+    # Wrong scheduler key -> 401
+    bad = client.post(
+        "/monitors/run-due",
+        json={},
+        headers={"X-Scheduler-Key": "wrong-key"},
+    )
+    assert bad.status_code == 401
+
+    # Valid scheduler key runs due monitors for that org only
+    ok = client.post(
+        "/monitors/run-due",
+        json={},
+        headers={"X-Scheduler-Key": "sched-key-1"},
+    )
+    assert ok.status_code == 200
+    assert len(ok.json()["results"]) == 1
+
+    # Other org's key does not see orgsched's monitors
+    other = client.post(
+        "/monitors/run-due",
+        headers={"X-Scheduler-Key": "sched-key-2"},
+    )
+    assert other.status_code == 200
+    assert other.json()["results"] == []
+
+    # Bearer token still works and takes precedence over scheduler key
+    bearer_run = client.post(
+        "/monitors/run-due",
+        headers={**bearer, "X-Scheduler-Key": "sched-key-2"},
+    )
+    # monitor just ran -> not due again; proves bearer path resolved orgsched
+    assert bearer_run.status_code == 200
+    assert bearer_run.json()["results"] == []
+
+
+def test_run_due_invalid_bearer_does_not_fall_back_to_scheduler_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGSCHED", "sched-key-1")
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+    )
+    client = TestClient(app)
+    resp = client.post(
+        "/monitors/run-due",
+        headers={
+            "Authorization": "Bearer invalid.token.here",
+            "X-Scheduler-Key": "sched-key-1",
+        },
+    )
+    assert resp.status_code == 401
+
+
+def test_create_app_rejects_ambiguous_scheduler_key_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Case-variant env names normalize to the same org_id -> startup failure
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORG_A", "key-a")
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_org_a", "key-b")
+    with pytest.raises(RuntimeError, match="Ambiguous scheduler key"):
+        create_app(auth_secret=_AUTH_SECRET)
+
+
+def test_create_app_rejects_duplicate_scheduler_key_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGONE", "shared-key")
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGTWO", "shared-key")
+    with pytest.raises(RuntimeError, match="Duplicate scheduler key"):
+        create_app(auth_secret=_AUTH_SECRET)
+
+
+def test_create_audit_rejects_non_http_target() -> None:
+    """POST /audits must not accept local paths or non-http schemes (file read / SSRF)."""
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+        scanner=_MockScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers = _auth_header("org-a", sub="alice")
+
+    for bad_target in (
+        "/etc/passwd.pdf",
+        "file:///etc/passwd.pdf",
+        "ftp://example.com/x.pdf",
+        "notaurl",
+        "//example.com/x.pdf",
+    ):
+        resp = client.post("/audits", json={"target_url": bad_target}, headers=headers)
+        assert resp.status_code == 400, bad_target
+
+
+def test_delete_audit_referenced_as_monitor_baseline_conflicts() -> None:
+    """DELETE /audits/{id} must refuse audits used as a monitor baseline."""
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+        scanner=_MockScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers = _auth_header("org-a", sub="alice")
+
+    create_resp = client.post(
+        "/audits", json={"target_url": "https://example.com"}, headers=headers
+    )
+    assert create_resp.status_code == 201
+    audit_id = create_resp.json()["audit_id"]
+
+    store = app.state.store
+    store.save_monitor(
+        MonitorSchedule(
+            monitor_id="mon-baseline",
+            org_id="org-a",
+            target_url="https://example.com",
+            cadence_hours=24,
+            baseline_audit_id=audit_id,
+        )
+    )
+    store.save_monitor_run(
+        MonitorRunRecord(
+            run_id="run-tomb-1",
+            org_id="org-a",
+            monitor_id="mon-baseline",
+            run_at_utc=datetime.now(UTC),
+            run_outcome="success",
+            audit_id=audit_id,
+        )
+    )
+
+    blocked = client.delete(f"/audits/{audit_id}", headers=headers)
+    assert blocked.status_code == 409
+    assert store.get("org-a", audit_id) is not None
+
+    # Deleting the monitor frees the audit; run rows are tombstoned.
+    assert client.delete("/monitors/mon-baseline", headers=headers).status_code == 200
+    deleted = client.delete(f"/audits/{audit_id}", headers=headers)
+    assert deleted.status_code == 200
+    assert store.get("org-a", audit_id) is None
+    runs = store.list_monitor_runs("org-a", "mon-baseline")
+    assert len(runs) == 1
+    assert runs[0].pruned is True

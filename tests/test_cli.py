@@ -2,18 +2,25 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from pypdf import PdfWriter
 
 from evals.runner import run_smb_benchmark
-from servicecore.cli import _select_scanner, build_parser, main
+from servicecore.cli import _parse_older_than, _select_scanner, build_parser, main
 from servicecore.crawler import SiteCrawlScanner
 from servicecore.exporter import sign_bundle
 from servicecore.scanners import PdfUaInspector, WebAxeScanner
-from servicecore.schemas import AuditBundle, FindingEvidence, FindingReview, MonitorSchedule
+from servicecore.schemas import (
+    AuditBundle,
+    AuditEvent,
+    FindingEvidence,
+    FindingReview,
+    MonitorSchedule,
+)
 from servicecore.store import SQLiteAuditStore
 
 
@@ -244,7 +251,14 @@ def test_cli_monitors_run_due_empty_db(tmp_path: Path, capsys: object) -> None:
     assert rc == 0
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     summary = json.loads(captured.out)
-    assert summary == {"monitors_run": 0, "audit_ids": [], "regressions_detected": 0}
+    assert summary == {
+        "monitors_run": 0,
+        "truncated": False,
+        "remaining_due": 0,
+        "audit_ids": [],
+        "failed": [],
+        "regressions_detected": 0,
+    }
 
 
 def test_cli_monitors_run_due_executes_due_monitor_and_counts_regressions(
@@ -285,7 +299,10 @@ def test_cli_monitors_run_due_executes_due_monitor_and_counts_regressions(
     summary = json.loads(captured.out)
     assert summary == {
         "monitors_run": 1,
+        "truncated": False,
+        "remaining_due": 0,
         "audit_ids": ["audit-new"],
+        "failed": [],
         "regressions_detected": 1,
     }
 
@@ -343,3 +360,239 @@ def test_cli_backup_creates_verified_copy_and_handles_missing_db(
 
     restored = SQLiteAuditStore(out_path)
     assert restored.get("org-cli-bkp", "audit-cli-bkp") is not None
+
+
+def test_cli_prune_audits_deletes_only_eligible(tmp_path: Path, capsys: object) -> None:
+    from datetime import timedelta
+
+    db_path = tmp_path / "prune.db"
+    store = SQLiteAuditStore(db_path)
+    old = AuditBundle(
+        audit_id="aud-cli-old",
+        org_id="org-cli",
+        target_url="https://example.com",
+        created_at_utc=datetime.now(UTC) - timedelta(days=40),
+    )
+    recent = AuditBundle(
+        audit_id="aud-cli-recent",
+        org_id="org-cli",
+        target_url="https://example.com",
+    )
+    store.save(old)
+    store.save(recent)
+
+    rc = main(
+        [
+            "prune-audits",
+            "--db-path",
+            str(db_path),
+            "--org-id",
+            "org-cli",
+            "--older-than",
+            "30d",
+        ]
+    )
+    assert rc == 0
+    summary = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert summary["deleted"] == 1
+    assert summary["skipped_recent"] == 1
+    assert summary["skipped_signed"] == 0
+    assert summary["skipped_referenced"] == 0
+    assert store.get("org-cli", "aud-cli-old") is None
+    assert store.get("org-cli", "aud-cli-recent") is not None
+
+
+def test_cli_prune_audits_rejects_bad_older_than(tmp_path: Path, capsys: object) -> None:
+    db_path = tmp_path / "prune.db"
+    SQLiteAuditStore(db_path)
+
+    rc = main(
+        [
+            "prune-audits",
+            "--db-path",
+            str(db_path),
+            "--org-id",
+            "org-cli",
+            "--older-than",
+            "not-a-date",
+        ]
+    )
+    assert rc == 1
+    assert "ERROR:" in capsys.readouterr().err  # type: ignore[attr-defined]
+
+
+def _seed_alert_event(store: SQLiteAuditStore, *, webhook_url: str = "https://hooks.example.com/x") -> str:
+    from servicecore.schemas import AuditEvent
+
+    payload = {
+        "monitor_id": "mon-1",
+        "org_id": "org-cli",
+        "target_url": "https://example.com",
+        "audit_id": "aud-alert-1",
+        "baseline_audit_id": "aud-baseline-1",
+        "new_regressions_count": 2,
+        "rule_ids": ["image-alt"],
+        "triggered_at_utc": "2026-01-01T00:00:00Z",
+        "text": "2 new regressions detected on https://example.com",
+    }
+    detail = {
+        "payload": payload,
+        "webhook_url": webhook_url,
+        "signed": True,
+        "attempts": 1,
+    }
+    store.record_event(
+        AuditEvent(
+            event_id="evt-alert-1",
+            org_id="org-cli",
+            audit_id="aud-alert-1",
+            actor_sub="system:monitor-scheduler",
+            action="alert.failed",
+            detail=json.dumps(detail),
+            created_at_utc=datetime.now(UTC),
+        )
+    )
+    return "evt-alert-1"
+
+
+def test_cli_alert_replay_dispatches_recorded_payload(
+    tmp_path: Path, capsys: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "replay.db"
+    store = SQLiteAuditStore(db_path)
+    event_id = _seed_alert_event(store)
+    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET", "replay-secret")
+
+    with patch("servicecore.alerts.dispatch_webhook_alert", return_value=True) as mock_dispatch:
+        rc = main(
+            [
+                "alert-replay",
+                event_id,
+                "--db-path",
+                str(db_path),
+            ]
+        )
+
+    assert rc == 0
+    mock_dispatch.assert_called_once()
+    args, kwargs = mock_dispatch.call_args
+    assert args[0] == "https://hooks.example.com/x"
+    assert args[1].audit_id == "aud-alert-1"
+    assert kwargs["signing_secret"] == "replay-secret"
+    summary = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert summary["event_id"] == event_id
+    assert summary["action"] == "alert.failed"
+    assert summary["delivered"] is True
+    assert summary["signed"] is True
+
+
+def test_cli_alert_replay_missing_and_wrong_action(tmp_path: Path, capsys: object) -> None:
+    db_path = tmp_path / "replay.db"
+    store = SQLiteAuditStore(db_path)
+    _seed_alert_event(store)
+    store.record_event(
+        AuditEvent(
+            event_id="evt-plain-1",
+            org_id="org-cli",
+            audit_id="aud-1",
+            actor_sub="user@example.com",
+            action="audit.created",
+            detail="{}",
+            created_at_utc=datetime.now(UTC),
+        )
+    )
+
+    rc_missing = main(["alert-replay", "evt-nope", "--db-path", str(db_path)])
+    assert rc_missing == 1
+    assert "not found" in capsys.readouterr().err  # type: ignore[attr-defined]
+
+    rc_wrong = main(["alert-replay", "evt-plain-1", "--db-path", str(db_path)])
+    assert rc_wrong == 1
+    assert "not an alert" in capsys.readouterr().err  # type: ignore[attr-defined]
+
+
+def test_cli_alert_replay_blocks_ssrf_url(tmp_path: Path, capsys: object) -> None:
+    db_path = tmp_path / "replay.db"
+    store = SQLiteAuditStore(db_path)
+    event_id = _seed_alert_event(store, webhook_url="http://127.0.0.1/hook")
+
+    rc = main(["alert-replay", event_id, "--db-path", str(db_path)])
+    assert rc == 1
+    assert "ERROR:" in capsys.readouterr().err  # type: ignore[attr-defined]
+
+
+def test_cli_monitors_run_due_dry_run_and_max_runs(tmp_path: Path, capsys: object) -> None:
+    """Value: protects=dry-run lists due monitors without executing and --max-runs bounds the sweep;
+    fails_when=dry-run executes runs or max_runs truncation is dropped from CLI output;
+    why_new=no existing test exercises --dry-run or --max-runs flags;
+    seam=none; no_claim=none beyond protects"""
+    db_path = tmp_path / "audits.db"
+    store = SQLiteAuditStore(db_path)
+    for mid in ("mon-dry-1", "mon-dry-2"):
+        store.save_monitor(
+            MonitorSchedule(
+                monitor_id=mid,
+                org_id="org-1",
+                target_url=f"https://example.com/{mid}",
+                cadence_hours=24,
+            )
+        )
+
+    rc_dry = main(
+        ["monitors-run-due", "--db-path", str(db_path), "--org-id", "org-1", "--dry-run"]
+    )
+    assert rc_dry == 0
+    dry = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert dry["due_count"] == 2
+    assert {m["monitor_id"] for m in dry["monitors"]} == {"mon-dry-1", "mon-dry-2"}
+    # Dry run must not persist run rows or advance last_run_at_utc
+    assert store.list_monitor_runs("org-1", "mon-dry-1") == []
+    assert store.get_monitor("org-1", "mon-dry-1").last_run_at_utc is None  # type: ignore[union-attr]
+
+    new_bundle = AuditBundle(
+        audit_id="audit-capped",
+        target_url="https://example.com/mon-dry-1",
+        findings=[_sample_finding("f1", "fp-1")],
+    )
+    with patch("servicecore.alerts.run_audit", return_value=new_bundle):
+        rc_run = main(
+            [
+                "monitors-run-due",
+                "--db-path",
+                str(db_path),
+                "--org-id",
+                "org-1",
+                "--max-runs",
+                "1",
+            ]
+        )
+    assert rc_run == 0
+    summary = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert summary["monitors_run"] == 1
+    assert summary["truncated"] is True
+    assert summary["remaining_due"] == 1
+
+
+def test_parse_older_than_accepts_iso_and_units(tmp_path: Path) -> None:
+    """Value: protects=_parse_older_than ISO-8601/relative-duration parsing used by prune-audits;
+    fails_when=unit suffixes, naive-ISO UTC assumption, or non-positive rejection regress;
+    why_new=existing CLI tests only cover '30d' and a garbage string;
+    seam=none; no_claim=none beyond protects"""
+    before = datetime.now(UTC)
+
+    iso = _parse_older_than("2026-01-15T12:30:00+00:00")
+    assert iso == datetime(2026, 1, 15, 12, 30, tzinfo=UTC)
+
+    naive_iso = _parse_older_than("2026-01-15T12:30:00")
+    assert naive_iso.tzinfo is not None
+    assert naive_iso == datetime(2026, 1, 15, 12, 30, tzinfo=UTC)
+
+    hours = _parse_older_than("24h")
+    assert before - timedelta(hours=25) < hours < before - timedelta(hours=23)
+
+    minutes = _parse_older_than("90m")
+    assert before - timedelta(minutes=95) < minutes < before - timedelta(minutes=85)
+
+    for bad in ("0d", "-5h", "10x", ""):
+        with pytest.raises(ValueError):
+            _parse_older_than(bad)

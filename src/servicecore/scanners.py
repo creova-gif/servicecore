@@ -120,18 +120,32 @@ def _is_global_ip(raw_ip: str) -> bool:
 
 def validate_public_url(url: str) -> str:
     """Validate that a URL uses http/https and resolves exclusively to global IPs."""
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError as exc:
+        raise SSRFBlockedError(f"Malformed URL: {exc}") from exc
     scheme = parsed.scheme.lower()
     if scheme not in _ALLOWED_SCHEMES:
         raise SSRFBlockedError(f"Disallowed URL scheme: {parsed.scheme or '<empty>'}")
 
-    hostname = parsed.hostname
+    try:
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise SSRFBlockedError(f"Malformed URL hostname: {exc}") from exc
     if not hostname:
         raise SSRFBlockedError("URL is missing a hostname")
+
+    if parsed.username is not None or parsed.password is not None:
+        raise SSRFBlockedError("URL must not contain userinfo credentials")
 
     normalized_host = hostname.rstrip(".").lower()
     if normalized_host in _BLOCKED_HOSTNAMES or normalized_host.endswith(".localhost"):
         raise SSRFBlockedError(f"Blocked internal hostname: {hostname}")
+
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise SSRFBlockedError(f"Invalid port in URL for {hostname}: {exc}") from exc
 
     try:
         literal_ip = ipaddress.ip_address(normalized_host.split("%", 1)[0])
@@ -142,8 +156,6 @@ def validate_public_url(url: str) -> str:
         if not _is_global_ip(str(literal_ip)):
             raise SSRFBlockedError(f"Blocked non-global IP literal: {hostname}")
         return url
-
-    port = parsed.port or (443 if scheme == "https" else 80)
     try:
         addr_infos = socket.getaddrinfo(normalized_host, port, type=socket.SOCK_STREAM)
     except OSError as exc:

@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import time
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import httpx
 
 from servicecore.crawler import CrawlConfig, SiteCrawlScanner
 from servicecore.exporter import (
@@ -21,6 +25,7 @@ from servicecore.sarif import export_sarif
 from servicecore.scanners import PdfUaInspector, ScannerBackend, WebAxeScanner
 from servicecore.schemas import (
     AuditBundle,
+    AuditEvent,
     AuditTelemetry,
     FindingEvidence,
     FindingReview,
@@ -28,7 +33,7 @@ from servicecore.schemas import (
     SSRFBlockedError,
     UnsignedFindingError,
 )
-from servicecore.store import SQLiteAuditStore
+from servicecore.store import SQLiteAuditStore, prune_audits
 from servicecore.synthesizer import ClaudeSynthesizer, deduplicate_findings
 
 __all__ = ["build_parser", "main", "run_audit"]
@@ -99,8 +104,6 @@ def run_audit(
     )
 
     if reviewer_id:
-        from datetime import UTC, datetime
-
         now = datetime.now(UTC)
         approved_reviews = [
             FindingReview(
@@ -155,7 +158,27 @@ def build_parser() -> argparse.ArgumentParser:
     monitors_p.add_argument("--db-path", required=True, type=Path, help="Path to SQLiteAuditStore database")
     monitors_p.add_argument("--org-id", required=True, help="Organization ID to run due monitors for")
     monitors_p.add_argument("--webhook-url", default=None, help="Optional webhook URL for regression alerts")
-    monitors_p.add_argument("--webhook-secret", default=None, help="Optional HMAC-SHA256 secret for webhook alerts")
+    monitors_p.add_argument("--max-runs", type=int, default=10, help="Max monitors to execute this invocation")
+    monitors_p.add_argument("--dry-run", action="store_true", help="List due monitors without executing them")
+
+    prune_p = sub.add_parser(
+        "prune-audits",
+        help="Delete unsigned, unreferenced audits older than a cutoff for an organization",
+    )
+    prune_p.add_argument("--db-path", required=True, type=Path, help="Path to SQLiteAuditStore database")
+    prune_p.add_argument("--org-id", required=True, help="Organization ID to prune audits for")
+    prune_p.add_argument(
+        "--older-than",
+        required=True,
+        help="Cutoff as ISO-8601 timestamp or relative duration (e.g. 30d, 24h, 90m)",
+    )
+
+    replay_p = sub.add_parser(
+        "alert-replay",
+        help="Re-dispatch a recorded alert.delivered/alert.failed webhook payload by event ID",
+    )
+    replay_p.add_argument("event_id", help="AuditEvent event_id of the alert.* event to replay")
+    replay_p.add_argument("--db-path", required=True, type=Path, help="Path to SQLiteAuditStore database")
 
     backup_p = sub.add_parser("backup", help="Create a verified online SQLite backup")
     backup_p.add_argument("--db-path", required=True, type=Path, help="Path to source SQLiteAuditStore database")
@@ -165,6 +188,34 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _load_bundle(path: Path) -> AuditBundle:
     return AuditBundle.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def _parse_older_than(value: str) -> datetime:
+    """Parse --older-than as ISO-8601 timestamp or relative duration (30d/24h/90m)."""
+    parsed: datetime | None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+
+    if not value:
+        raise ValueError("--older-than value must not be empty")
+
+    unit_seconds = {"m": 60, "h": 3600, "d": 86400}
+    suffix = value[-1].lower()
+    if suffix in unit_seconds:
+        try:
+            amount = int(value[:-1])
+        except ValueError as exc:
+            raise ValueError(f"Invalid --older-than duration: {value}") from exc
+        if amount <= 0:
+            raise ValueError("--older-than duration must be positive")
+        return datetime.now(UTC) - timedelta(seconds=amount * unit_seconds[suffix])
+    raise ValueError(f"Invalid --older-than value: {value} (use ISO-8601 or e.g. 30d/24h/90m)")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -248,29 +299,153 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "monitors-run-due":
         # Deferred import to break circular dependency: servicecore.alerts imports run_audit from servicecore.cli.
-        from servicecore.alerts import run_due_monitors
+        from servicecore.alerts import list_due_monitors, run_due_monitors
 
+        if args.max_runs < 1:
+            print("ERROR: --max-runs must be >= 1", file=sys.stderr)
+            return 1
         try:
             store = SQLiteAuditStore(args.db_path)
-            results = run_due_monitors(
+            if args.dry_run:
+                due = list_due_monitors(store, args.org_id)
+                print(
+                    json.dumps(
+                        {
+                            "due_count": len(due),
+                            "monitors": [
+                                {
+                                    "monitor_id": m.monitor_id,
+                                    "target_url": m.target_url,
+                                    "cadence_hours": m.cadence_hours,
+                                    "last_run_at_utc": (
+                                        m.last_run_at_utc.isoformat()
+                                        if m.last_run_at_utc is not None
+                                        else None
+                                    ),
+                                }
+                                for m in due
+                            ],
+                        }
+                    )
+                )
+                return 0
+            due_report = run_due_monitors(
                 store,
                 args.org_id,
                 webhook_url=args.webhook_url,
-                webhook_secret=args.webhook_secret,
+                max_runs=args.max_runs,
             )
-        except (SSRFBlockedError, ScannerError, OSError, ValueError) as exc:
+        except (SSRFBlockedError, ScannerError, OSError, ValueError, sqlite3.Error) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
         print(
             json.dumps(
                 {
-                    "monitors_run": len(results),
-                    "audit_ids": [r.audit.audit_id for r in results],
-                    "regressions_detected": sum(len(r.diff.new_regressions) for r in results if r.diff),
+                    "monitors_run": len(due_report.results),
+                    "truncated": due_report.truncated,
+                    "remaining_due": due_report.remaining_due,
+                    "audit_ids": [
+                        r.audit.audit_id for r in due_report.results if r.audit is not None
+                    ],
+                    "failed": [
+                        {"monitor_id": r.monitor.monitor_id, "error": r.error}
+                        for r in due_report.results
+                        if r.run_record is not None and r.run_record.run_outcome == "failed"
+                    ],
+                    "regressions_detected": sum(
+                        len(r.diff.new_regressions) for r in due_report.results if r.diff
+                    ),
                 }
             )
         )
         return 0
+
+    if args.command == "prune-audits":
+        try:
+            cutoff = _parse_older_than(args.older_than)
+            store = SQLiteAuditStore(args.db_path)
+            stats = prune_audits(store, args.org_id, cutoff)
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"org_id": args.org_id, "older_than": cutoff.isoformat(), **stats}))
+        return 0
+
+    if args.command == "alert-replay":
+        # Deferred import to break circular dependency: servicecore.alerts imports run_audit from servicecore.cli.
+        from servicecore.alerts import (
+            RegressionAlertPayload,
+            _monitor_secret_env_name,
+            dispatch_webhook_alert,
+        )
+
+        try:
+            store = SQLiteAuditStore(args.db_path)
+            event = store.get_event_by_id(args.event_id)
+            if event is None:
+                print(f"ERROR: event not found: {args.event_id}", file=sys.stderr)
+                return 1
+            if not event.action.startswith("alert."):
+                print(f"ERROR: event {args.event_id} is not an alert.* event (action={event.action})", file=sys.stderr)
+                return 1
+            detail = json.loads(event.detail)
+            alert_payload = RegressionAlertPayload.model_validate(detail["payload"])
+            webhook_url = str(detail["webhook_url"])
+            secret_ref = detail.get("webhook_secret_ref")
+            if isinstance(secret_ref, str) and secret_ref:
+                secret = os.environ.get(
+                    _monitor_secret_env_name(event.org_id, secret_ref)
+                ) or None
+                if secret is None:
+                    print(
+                        f"ERROR: webhook_secret_ref '{secret_ref}' is not resolvable "
+                        f"({_monitor_secret_env_name(event.org_id, secret_ref)} unset); "
+                        "refusing to replay unsigned",
+                        file=sys.stderr,
+                    )
+                    return 1
+            else:
+                secret = os.environ.get("SERVICECORE_WEBHOOK_SECRET") or None
+            delivered = dispatch_webhook_alert(
+                webhook_url,
+                alert_payload,
+                signing_secret=secret,
+            )
+            store.record_event(
+                AuditEvent(
+                    event_id=f"evt-{uuid.uuid4().hex[:12]}",
+                    org_id=event.org_id,
+                    audit_id=event.audit_id,
+                    actor_sub="cli:alert-replay",
+                    action="alert.delivered" if delivered else "alert.failed",
+                    detail=json.dumps(
+                        {
+                            "replayed_event_id": event.event_id,
+                            "webhook_url": webhook_url,
+                            "attempts": 1,
+                            "signed": secret is not None,
+                        },
+                        sort_keys=True,
+                    ),
+                    created_at_utc=datetime.now(UTC),
+                )
+            )
+        except (OSError, ValueError, KeyError, SSRFBlockedError, sqlite3.Error, httpx.HTTPError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(
+            json.dumps(
+                {
+                    "event_id": event.event_id,
+                    "action": event.action,
+                    "audit_id": event.audit_id,
+                    "webhook_url": webhook_url,
+                    "delivered": delivered,
+                    "signed": secret is not None,
+                }
+            )
+        )
+        return 0 if delivered else 1
 
     if args.command == "backup":
         if not args.db_path.exists():

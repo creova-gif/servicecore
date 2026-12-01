@@ -36,3 +36,13 @@ spec:
             limits:
               memory: 4Gi
               cpu: "2"
+#
+# Cloud Scheduler trigger for recurring monitors (one job per org).
+# Requires SERVICECORE_SCHEDULER_KEY_<ORG_ID> on the servicecore-api service;
+# the key is sent as the X-Scheduler-Key header (no Authorization header).
+#
+#   gcloud scheduler jobs create http servicecore-monitors-run-due-ORG_ID \
+#     --schedule="*/15 * * * *" --uri="https://<api-host>/monitors/run-due" \
+#     --http-method=POST \
+#     --headers="X-Scheduler-Key=$SERVICECORE_SCHEDULER_KEY_ORG_ID,Content-Type=application/json" \
+#     --message-body='{"org_id":"ORG_ID"}'

@@ -36,7 +36,16 @@ servicecore_stripe_events_total 4
 # HELP servicecore_uptime_seconds Application uptime in seconds.
 # TYPE servicecore_uptime_seconds gauge
 servicecore_uptime_seconds 842.195
+# HELP servicecore_monitor_runs_total Total monitor runs by outcome.
+# TYPE servicecore_monitor_runs_total counter
+servicecore_monitor_runs_total{outcome="success"} 17
+servicecore_monitor_runs_total{outcome="failed"} 2
+# HELP servicecore_monitor_alert_failures_total Total failed monitor alert deliveries.
+# TYPE servicecore_monitor_alert_failures_total counter
+servicecore_monitor_alert_failures_total 1
 ```
+
+Monitor-run counters are derived from the durable `monitor_runs` table (`run_outcome`, `alert_outcome`), so they survive audit pruning; `monitor_runs.pruned` tombstones preserve the counts after the underlying audit is deleted.
 
 ### Structured JSON Logging
 
@@ -97,7 +106,7 @@ sqlite3 /backups/servicecore-20261126T180000Z.sqlite "PRAGMA integrity_check;"
 
 ### Recurring Monitor Scheduling (`servicecore monitors-run-due`)
 
-Run due `MonitorSchedule` jobs for an organization from cron, systemd timers, or Cloud Scheduler using `servicecore monitors-run-due`:
+Run due `MonitorSchedule` jobs for an organization from cron or systemd timers using `servicecore monitors-run-due` (or from Cloud Scheduler via the authenticated `POST /monitors/run-due` HTTP endpoint — see below; Cloud Scheduler cannot invoke a local CLI):
 
 ```bash
 SERVICECORE_WEBHOOK_SECRET="$SERVICECORE_WEBHOOK_SECRET" \
@@ -107,9 +116,65 @@ SERVICECORE_WEBHOOK_SECRET="$SERVICECORE_WEBHOOK_SECRET" \
   --webhook-url https://hooks.example.com/servicecore
 ```
 
-- `--webhook-url` is optional; when provided, it is validated against SSRF (`validate_public_url`) and receives `monitor.regression` alerts when `new_regressions` are detected.
-- `--webhook-secret` can be passed explicitly or read from `SERVICECORE_WEBHOOK_SECRET`.
-- Output is a single JSON summary line: `{"monitors_run": <int>, "audit_ids": [...], "regressions_detected": <int>}`.
+- `--webhook-url` is optional; when provided, it is validated against SSRF (`validate_public_url`) and receives `monitor.regression` alerts when `new_regressions` are detected. Per-monitor `webhook_url`/`webhook_secret_ref` stored on the schedule are used when no override is passed.
+- Webhook signing secrets are read from `SERVICECORE_WEBHOOK_SECRET` (or per-monitor `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` env vars) — never pass secrets on the command line, where they leak into shell history and the process list.
+- Outbound webhook dispatch uses a managed `httpx.Client` with `trust_env=False`: `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` and env-provided CA bundles are ignored (deliberate — env proxies could reroute signed alert payloads). Deployments requiring an egress proxy must enforce it at the infrastructure layer (sidecar/egress gateway); callers that inject their own `httpx.Client` (e.g. `execute_monitor_run(client=...)`) keep full control of proxy/TLS settings.
+- `--dry-run` lists due monitors without executing them; `--max-runs` bounds executions per invocation (default `10`).
+- Output is a single JSON summary line: `{"monitors_run": <int>, "truncated": <bool>, "remaining_due": <int>, "audit_ids": [...], "failed": [{"monitor_id", "error"}], "regressions_detected": <int>}`. `truncated=true` means more monitors were due than `--max-runs` allowed — re-invoke to drain the backlog.
+
+### HTTP Scheduler Trigger (`POST /monitors/run-due`)
+
+For deployments without filesystem/CLI access to the DB, an external scheduler can trigger the same sweep over HTTP. Provision one `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` env var per org (value = random >=32-byte secret), then:
+
+```bash
+curl -fsS -X POST "https://<api-host>/monitors/run-due" \
+  -H "X-Scheduler-Key: $SERVICECORE_SCHEDULER_KEY_ORG_PROD" \
+  -H "Content-Type: application/json" \
+  -d '{"webhook_url": "https://hooks.example.com/servicecore"}'
+```
+
+The response is the same `DueMonitorsResult` JSON as the CLI. Bearer auth still works and takes precedence when both headers are present.
+
+Cloud Scheduler example (one job per org):
+
+```bash
+gcloud scheduler jobs create http servicecore-run-due-org-prod \
+  --location=us-central1 --schedule="*/15 * * * *" \
+  --uri="https://<api-host>/monitors/run-due" \
+  --http-method=POST \
+  --headers="X-Scheduler-Key=$SERVICECORE_SCHEDULER_KEY_ORG_PROD,Content-Type=application/json" \
+  --message-body='{"webhook_url":"https://hooks.example.com/servicecore"}'
+```
+
+**Deadline & durability caveats:**
+
+- The sweep is **synchronous** — each due monitor runs a full scan inside the request. Cloud Scheduler's default 3-minute attempt deadline and Cloud Run's 300s request timeout bound how many monitors one invocation can complete; keep `max_runs` sized so a sweep fits comfortably inside the deadline, and rely on `truncated`/`remaining_due` plus the next scheduled tick to drain backlog.
+- On Cloud Run, `SERVICECORE_DB_PATH` **must** point at a mounted persistent volume (e.g. Cloud Storage FUSE or a PVC-equivalent); a per-instance ephemeral filesystem means every trigger sees an empty store and re-runs every monitor. SQLite-on-FUSE has known WAL caveats — prefer a single instance or verify your filesystem supports WAL before enabling the HTTP trigger there.
+- Concurrent triggers are safe at the store level (SQLite WAL + per-monitor isolation), but duplicate in-flight runs of the *same* monitor are not fenced — run-claim fencing is tracked in TODOS.md.
+
+### Audit Retention (`servicecore prune-audits`)
+
+Delete old unsigned, unreferenced audit bundles for an org:
+
+```bash
+.venv/bin/servicecore prune-audits \
+  --db-path /data/servicecore.sqlite \
+  --org-id org_prod \
+  --older-than 90d   # or an ISO-8601 timestamp
+```
+
+An audit is deleted only when it is older than the cutoff AND unsigned (`evidence_digest is None`) AND not referenced by any monitor's `baseline_audit_id`. Signed bundles and monitor baselines are always retained. Deletion cascades `audit_events` (same as `DELETE /audits/{id}`) and sets `monitor_runs.pruned` tombstones so run history survives. Output is a JSON stats line: `{"deleted", "skipped_recent", "skipped_signed", "skipped_referenced"}`.
+
+### Alert Replay (`servicecore alert-replay`)
+
+Re-dispatch a recorded `alert.delivered`/`alert.failed` webhook payload by its `AuditEvent` id:
+
+```bash
+SERVICECORE_WEBHOOK_SECRET=... \
+.venv/bin/servicecore alert-replay evt-abc123 --db-path /data/servicecore.sqlite
+```
+
+The signing secret comes from `SERVICECORE_WEBHOOK_SECRET` (or the per-monitor `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` env var when the monitor had a `webhook_secret_ref`). Missing events, non-`alert.*` events, and pruned payloads exit non-zero with an explicit error.
 
 ---
 
@@ -120,7 +185,9 @@ Always rotate secrets via your secret manager (or `.env` in single-host deployme
 | Environment Variable | Purpose | Rotation Impact & Procedure |
 | --- | --- | --- |
 | `SERVICECORE_AUTH_SECRET` | HMAC-SHA256 signing secret for tenant-scoped bearer tokens (`src/servicecore/auth.py`). Required when `SERVICECORE_DEV_MODE` is not `1`. | **Impact:** Rotating immediately invalidates all previously minted bearer tokens (`401 Unauthorized`).<br>**Procedure:** Generate a new >=32-byte random secret, update the service environment, restart the API, and re-mint client/Workbench tokens (default token TTL is `86400` seconds). |
-| `SERVICECORE_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for outbound `X-ServiceCore-Signature-256` headers (`src/servicecore/alerts.py`). | **Impact:** Consumers using `verify_webhook_signature` will reject deliveries until updated.<br>**Procedure:** Update the consumer's verification secret (or support dual-secret fallback during cutover), update `SERVICECORE_WEBHOOK_SECRET` on both the API and `monitors-run-due` scheduler, and restart. |
+| `SERVICECORE_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for outbound `X-ServiceCore-Signature-256` headers (`src/servicecore/alerts.py`). Fallback when no per-monitor `webhook_secret_ref` resolves. | **Impact:** Consumers using `verify_webhook_signature` will reject deliveries until updated.<br>**Procedure:** Update the consumer's verification secret (or support dual-secret fallback during cutover), update `SERVICECORE_WEBHOOK_SECRET` on both the API and `monitors-run-due` scheduler, and restart. |
+| `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` | Per-monitor webhook signing secret, selected by a monitor's `webhook_secret_ref` (`^[A-Z0-9_]+$`) and org_id (`<ORG>` = uppercase hex of the org_id UTF-8 bytes, e.g. `python -c "print('acme'.encode().hex().upper())"` → `61636D65`). Org-namespaced so one tenant cannot reference another tenant's secret. | **Impact:** Monitors referencing `<ORG>_<REF>` fail closed (no alert sent, `alert.failed` event) if unset.<br>**Procedure:** Set the env var on the API/scheduler host; rotate by updating the value and restarting. |
+| `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` | Scheduler key authenticating `POST /monitors/run-due` via `X-Scheduler-Key` for the named org. | **Impact:** Rotating invalidates in-flight scheduler calls (`401`).<br>**Procedure:** Generate a new >=32-byte secret, update the env var and the Cloud Scheduler job header, restart, then revoke the old value. |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret (`whsec_...`) for `POST /webhooks/stripe` (`Stripe-Signature` verification in `src/servicecore/api.py`). | **Impact:** Stripe webhook deliveries fail with `400` if the secret does not match Stripe's active signing secret.<br>**Procedure:** Roll the endpoint secret in the Stripe Dashboard (Stripe retains the old secret briefly during rollover), update `STRIPE_WEBHOOK_SECRET` in the API environment, restart, and verify `POST /webhooks/stripe` returns `200`. |
 | `ANTHROPIC_API_KEY` | API key used by `ClaudeSynthesizer` (`src/servicecore/synthesizer.py`). | **Impact:** Zero downtime if unset—`ClaudeSynthesizer` falls back to deterministic template synthesis.<br>**Procedure:** Create a new key in the Anthropic Console, update `ANTHROPIC_API_KEY`, restart the API, and revoke the old key after confirming synthesis requests succeed. |
 
@@ -130,7 +197,7 @@ Always rotate secrets via your secret manager (or `.env` in single-host deployme
 
 ### `429 Retry-After` Rate-Limit Mitigation
 
-**Symptom:** `POST /audits` or `POST /monitors/run-due` returns `429 Too Many Requests` (`{"detail": "Rate limit exceeded"}`) with a `Retry-After: <seconds>` response header.
+**Symptom:** `POST /audits`, `POST /monitors/{monitor_id}/run`, or `POST /monitors/run-due` returns `429 Too Many Requests` (`{"detail": "Rate limit exceeded"}`) with a `Retry-After: <seconds>` response header.
 
 1. **Check client behavior:** Verify callers honor the `Retry-After` header before retrying and are not stuck in a tight retry loop.
 2. **Inspect logs by `request_id`:** Filter structured JSON logs for `"status_code":429` and `"path":"/audits"` or `"/monitors/run-due"` to identify whether a single tenant (`org_id`) or automated job is exhausting the per-minute sliding window.
@@ -176,9 +243,9 @@ curl -s \
 ```
 
 Each `AuditEvent` records:
-- `event_id` and `timestamp_utc`
-- `event_type`: `finding.reviewed`, `finding.bulk_reviewed`, `audit.exported`, `audit.exported_pdf`, or `audit.published_github`
-- `actor_sub`: The authenticated `sub` claim from the bearer token that performed the action
+- `event_id`, `org_id`, `audit_id`, `actor_sub`, `action`, `detail`, and `created_at_utc`
+- `action`: `finding.reviewed`, `finding.bulk_reviewed`, `audit.exported`, `audit.exported_pdf`, `audit.published_github`, plus monitor-lifecycle actions `alert.delivered`, `alert.failed` (`actor_sub="system:monitor-scheduler"`, JSON `detail` with `{payload, webhook_url, attempts, signed}`), and `monitor.run_failed` (keyed to `audit_id="monitor:{monitor_id}"`)
+- `actor_sub`: The authenticated `sub` claim from the bearer token (or `system:monitor-scheduler` for automated monitor events)
 - `details`: Structured metadata (e.g., `finding_id`, `status`, `evidence_digest`, `repo`, or `created_issues`)
 
 Cross-reference `actor_sub` and `timestamp_utc` with structured API logs (`request_id`, `path`, `status_code`) and verify the current bundle's `evidence_digest` using `servicecore verify <bundle.json>`.

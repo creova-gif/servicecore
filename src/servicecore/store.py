@@ -7,12 +7,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from servicecore.schemas import AuditBundle, AuditEvent, MonitorSchedule
+from servicecore.schemas import (
+    AlertOutcome,
+    AuditBundle,
+    AuditEvent,
+    MonitorRunRecord,
+    MonitorSchedule,
+    RunOutcome,
+)
 
 __all__ = [
     "AuditStore",
     "InMemoryAuditStore",
     "SQLiteAuditStore",
+    "prune_audits",
 ]
 
 
@@ -53,6 +61,35 @@ class AuditStore(Protocol):
         """Delete a MonitorSchedule strictly scoped to org_id; return True if deleted."""
         ...
 
+    def save_monitor_run(self, record: MonitorRunRecord) -> None:
+        """Persist or overwrite a MonitorRunRecord under its (org_id, run_id) key."""
+        ...
+
+    def list_monitor_runs(
+        self, org_id: str, monitor_id: str, limit: int = 50, offset: int = 0
+    ) -> list[MonitorRunRecord]:
+        """List MonitorRunRecords for a monitor strictly scoped to org_id, newest first."""
+        ...
+
+    def count_monitor_runs(
+        self,
+        org_id: str | None,
+        *,
+        monitor_id: str | None = None,
+        run_outcome: RunOutcome | None = None,
+        alert_outcome: AlertOutcome | None = None,
+    ) -> int:
+        """Count MonitorRunRecords with optional org/monitor/outcome filters (metrics)."""
+        ...
+
+    def mark_monitor_runs_pruned(self, org_id: str, audit_id: str) -> int:
+        """Tombstone monitor_runs rows whose audit_id was pruned; return count."""
+        ...
+
+    def get_event_by_id(self, event_id: str) -> AuditEvent | None:
+        """Fetch an AuditEvent by globally-unique event_id (ops replay), or None."""
+        ...
+
     def record_event(self, event: AuditEvent) -> None:
         """Persist an immutable AuditEvent for an audit."""
         ...
@@ -75,6 +112,7 @@ class InMemoryAuditStore:
         self._lock = threading.RLock()
         self._bundles: dict[tuple[str, str], AuditBundle] = {}
         self._monitors: dict[tuple[str, str], MonitorSchedule] = {}
+        self._monitor_runs: dict[tuple[str, str], MonitorRunRecord] = {}
         self._events: dict[tuple[str, str], list[AuditEvent]] = {}
 
     def save(self, bundle: AuditBundle) -> None:
@@ -123,6 +161,64 @@ class InMemoryAuditStore:
     def delete_monitor(self, org_id: str, monitor_id: str) -> bool:
         with self._lock:
             return self._monitors.pop((org_id, monitor_id), None) is not None
+
+    def save_monitor_run(self, record: MonitorRunRecord) -> None:
+        with self._lock:
+            existing = self._monitor_runs.get((record.org_id, record.run_id))
+            if existing is not None and existing.pruned and not record.pruned:
+                record = record.model_copy(update={"pruned": True})
+            self._monitor_runs[(record.org_id, record.run_id)] = record
+
+    def list_monitor_runs(
+        self, org_id: str, monitor_id: str, limit: int = 50, offset: int = 0
+    ) -> list[MonitorRunRecord]:
+        with self._lock:
+            items = [
+                record
+                for (stored_org_id, _), record in self._monitor_runs.items()
+                if stored_org_id == org_id and record.monitor_id == monitor_id
+            ]
+            items.sort(key=lambda record: record.run_at_utc, reverse=True)
+            return items[offset : offset + limit]
+
+    def count_monitor_runs(
+        self,
+        org_id: str | None,
+        *,
+        monitor_id: str | None = None,
+        run_outcome: RunOutcome | None = None,
+        alert_outcome: AlertOutcome | None = None,
+    ) -> int:
+        with self._lock:
+            return sum(
+                1
+                for (stored_org_id, _), record in self._monitor_runs.items()
+                if (org_id is None or stored_org_id == org_id)
+                and (monitor_id is None or record.monitor_id == monitor_id)
+                and (run_outcome is None or record.run_outcome == run_outcome)
+                and (alert_outcome is None or record.alert_outcome == alert_outcome)
+            )
+
+    def mark_monitor_runs_pruned(self, org_id: str, audit_id: str) -> int:
+        with self._lock:
+            marked = 0
+            for (stored_org_id, _), record in self._monitor_runs.items():
+                if (
+                    stored_org_id == org_id
+                    and record.audit_id == audit_id
+                    and not record.pruned
+                ):
+                    record.pruned = True
+                    marked += 1
+            return marked
+
+    def get_event_by_id(self, event_id: str) -> AuditEvent | None:
+        with self._lock:
+            for events in self._events.values():
+                for event in events:
+                    if event.event_id == event_id:
+                        return event
+            return None
 
     def record_event(self, event: AuditEvent) -> None:
         """Persist an immutable AuditEvent in memory under self._lock."""
@@ -229,6 +325,34 @@ class SQLiteAuditStore:
                         ON audit_events (org_id, audit_id, created_at_utc)
                         """
                     )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS monitor_runs (
+                            org_id TEXT NOT NULL,
+                            run_id TEXT NOT NULL,
+                            monitor_id TEXT NOT NULL,
+                            audit_id TEXT,
+                            run_at_utc TEXT NOT NULL,
+                            run_outcome TEXT NOT NULL,
+                            alert_outcome TEXT NOT NULL,
+                            pruned INTEGER NOT NULL DEFAULT 0,
+                            run_json TEXT NOT NULL,
+                            PRIMARY KEY (org_id, run_id)
+                        )
+                        """
+                    )
+                    run_cols = {
+                        row[1]
+                        for row in conn.execute("PRAGMA table_info(monitor_runs)").fetchall()
+                    }
+                    if "audit_id" not in run_cols:
+                        conn.execute("ALTER TABLE monitor_runs ADD COLUMN audit_id TEXT")
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_monitor_runs_org_monitor_runat
+                        ON monitor_runs (org_id, monitor_id, run_at_utc)
+                        """
+                    )
             finally:
                 self._close_if_ephemeral(conn)
 
@@ -274,15 +398,17 @@ class SQLiteAuditStore:
             conn = self._connect()
             try:
                 with conn:
-                    conn.execute(
-                        "DELETE FROM audit_events WHERE org_id = ? AND audit_id = ?",
-                        (org_id, audit_id),
-                    )
                     cursor = conn.execute(
                         "DELETE FROM audits WHERE org_id = ? AND audit_id = ?",
                         (org_id, audit_id),
                     )
-                    return cursor.rowcount > 0
+                    if cursor.rowcount == 0:
+                        return False
+                    conn.execute(
+                        "DELETE FROM audit_events WHERE org_id = ? AND audit_id = ?",
+                        (org_id, audit_id),
+                    )
+                    return True
             finally:
                 self._close_if_ephemeral(conn)
 
@@ -392,6 +518,135 @@ class SQLiteAuditStore:
             finally:
                 self._close_if_ephemeral(conn)
 
+    def save_monitor_run(self, record: MonitorRunRecord) -> None:
+        """Persist or overwrite a MonitorRunRecord under its (org_id, run_id) key."""
+        run_at_utc = record.run_at_utc.isoformat()
+        run_json = record.model_dump_json()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO monitor_runs (
+                            org_id, run_id, monitor_id, audit_id, run_at_utc,
+                            run_outcome, alert_outcome, pruned, run_json
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(org_id, run_id) DO UPDATE SET
+                            monitor_id = excluded.monitor_id,
+                            audit_id = excluded.audit_id,
+                            run_at_utc = excluded.run_at_utc,
+                            run_outcome = excluded.run_outcome,
+                            alert_outcome = excluded.alert_outcome,
+                            pruned = monitor_runs.pruned OR excluded.pruned,
+                            run_json = excluded.run_json
+                        """,
+                        (
+                            record.org_id,
+                            record.run_id,
+                            record.monitor_id,
+                            record.audit_id,
+                            run_at_utc,
+                            record.run_outcome,
+                            record.alert_outcome,
+                            1 if record.pruned else 0,
+                            run_json,
+                        ),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def list_monitor_runs(
+        self, org_id: str, monitor_id: str, limit: int = 50, offset: int = 0
+    ) -> list[MonitorRunRecord]:
+        """List MonitorRunRecords for a monitor strictly scoped to org_id, newest first."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT run_json, pruned FROM monitor_runs
+                    WHERE org_id = ? AND monitor_id = ?
+                    ORDER BY run_at_utc DESC, run_id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (org_id, monitor_id, limit, offset),
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        records = [MonitorRunRecord.model_validate_json(row[0]) for row in rows]
+        for record, row in zip(records, rows, strict=True):
+            record.pruned = bool(row[1])
+        return records
+
+    def count_monitor_runs(
+        self,
+        org_id: str | None,
+        *,
+        monitor_id: str | None = None,
+        run_outcome: RunOutcome | None = None,
+        alert_outcome: AlertOutcome | None = None,
+    ) -> int:
+        """Count MonitorRunRecords with optional org/monitor/outcome filters (metrics)."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if org_id is not None:
+            clauses.append("org_id = ?")
+            params.append(org_id)
+        if monitor_id is not None:
+            clauses.append("monitor_id = ?")
+            params.append(monitor_id)
+        if run_outcome is not None:
+            clauses.append("run_outcome = ?")
+            params.append(run_outcome)
+        if alert_outcome is not None:
+            clauses.append("alert_outcome = ?")
+            params.append(alert_outcome)
+        with self._lock:
+            conn = self._connect()
+            try:
+                where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+                row = conn.execute(
+                    f"SELECT COUNT(*) FROM monitor_runs {where_clause}",
+                    params,
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        return int(row[0])
+
+    def mark_monitor_runs_pruned(self, org_id: str, audit_id: str) -> int:
+        """Tombstone monitor_runs rows whose audit_id was pruned; return count."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        """
+                        UPDATE monitor_runs SET pruned = 1
+                        WHERE org_id = ? AND audit_id = ? AND pruned = 0
+                        """,
+                        (org_id, audit_id),
+                    )
+                    return cursor.rowcount
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def get_event_by_id(self, event_id: str) -> AuditEvent | None:
+        """Fetch an AuditEvent by globally-unique event_id (ops replay), or None."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT event_json FROM audit_events WHERE event_id = ?",
+                    (event_id,),
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        if row is None:
+            return None
+        return AuditEvent.model_validate_json(row[0])
+
     def record_event(self, event: AuditEvent) -> None:
         """Persist an immutable AuditEvent in SQLite."""
         created_at_utc = event.created_at_utc.isoformat()
@@ -468,3 +723,70 @@ class SQLiteAuditStore:
                     dst_conn.close()
                 self._close_if_ephemeral(src_conn)
         return dest
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def prune_audits(
+    store: AuditStore,
+    org_id: str,
+    older_than: datetime,
+) -> dict[str, int]:
+    """Delete unsigned, unreferenced audits created before ``older_than``.
+
+    An audit is prunable only when ALL of these hold:
+    - ``bundle.created_at_utc`` is older than the cutoff
+    - ``bundle.evidence_digest is None`` (unsigned — signed bundles are evidence)
+    - no monitor in the org references it via ``baseline_audit_id``
+
+    Deletion reuses ``delete_audit`` (cascades audit_events) and tombstones
+    ``monitor_runs.pruned`` for run rows pointing at the deleted audit.
+    Candidates are fully materialized before any deletion so pagination is
+    not disturbed mid-sweep.
+    """
+    cutoff = _ensure_utc(older_than)
+
+    candidates: list[AuditBundle] = []
+    offset = 0
+    page_size = 200
+    while True:
+        page = store.list_for_org(org_id, limit=page_size, offset=offset)
+        if not page:
+            break
+        candidates.extend(page)
+        if len(page) < page_size:
+            break
+        offset += page_size
+
+    referenced: set[str] = set()
+    offset = 0
+    while True:
+        monitor_page = store.list_monitors_for_org(org_id, limit=page_size, offset=offset)
+        if not monitor_page:
+            break
+        for monitor in monitor_page:
+            if monitor.baseline_audit_id is not None:
+                referenced.add(monitor.baseline_audit_id)
+        if len(monitor_page) < page_size:
+            break
+        offset += page_size
+
+    stats = {"deleted": 0, "skipped_recent": 0, "skipped_signed": 0, "skipped_referenced": 0}
+    for bundle in candidates:
+        if _ensure_utc(bundle.created_at_utc) >= cutoff:
+            stats["skipped_recent"] += 1
+            continue
+        if bundle.evidence_digest is not None:
+            stats["skipped_signed"] += 1
+            continue
+        if bundle.audit_id in referenced:
+            stats["skipped_referenced"] += 1
+            continue
+        store.delete_audit(org_id, bundle.audit_id)
+        store.mark_monitor_runs_pruned(org_id, bundle.audit_id)
+        stats["deleted"] += 1
+    return stats

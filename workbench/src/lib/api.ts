@@ -2,6 +2,8 @@ import type {
   AuditBundle,
   AuditEvent,
   DiffReport,
+  DueMonitorsResult,
+  MonitorRunRecord,
   MonitorRunResult,
   MonitorSchedule,
   PublishGitHubResponse,
@@ -25,6 +27,8 @@ export interface CreateMonitorOptions {
   crawl?: boolean;
   maxPages?: number;
   maxPdfs?: number;
+  webhookUrl?: string;
+  webhookSecretRef?: string;
   signal?: AbortSignal;
 }
 
@@ -331,6 +335,12 @@ export async function createMonitor(
   if (options?.maxPdfs !== undefined) {
     payload.max_pdfs = options.maxPdfs;
   }
+  if (options?.webhookUrl !== undefined) {
+    payload.webhook_url = options.webhookUrl;
+  }
+  if (options?.webhookSecretRef !== undefined) {
+    payload.webhook_secret_ref = options.webhookSecretRef;
+  }
   return requestJson<MonitorSchedule>("/monitors", {
     method: "POST",
     token,
@@ -365,8 +375,8 @@ export async function runMonitor(
 export async function runDueMonitors(
   token: string,
   options?: RunDueMonitorsOptions,
-): Promise<MonitorRunResult[]> {
-  return requestJson<MonitorRunResult[]>("/monitors/run-due", {
+): Promise<DueMonitorsResult> {
+  return requestJson<DueMonitorsResult>("/monitors/run-due", {
     method: "POST",
     token,
     body: JSON.stringify({ webhook_url: options?.webhookUrl || null }),
@@ -416,11 +426,44 @@ export async function exportAuditCsv(
 }
 
 /**
+ * Fetch persisted MonitorRunRecords for a monitor, newest first.
+ */
+export async function fetchMonitorRuns(
+  monitorId: string,
+  token: string,
+  options?: { limit?: number; offset?: number; signal?: AbortSignal },
+): Promise<MonitorRunRecord[]> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  if (options?.offset !== undefined) {
+    params.set("offset", String(options.offset));
+  }
+  const query = params.toString();
+  return requestJson<MonitorRunRecord[]>(
+    `/monitors/${encodeURIComponent(monitorId)}/runs${query ? `?${query}` : ""}`,
+    {
+      method: "GET",
+      token,
+      signal: options?.signal,
+    },
+  );
+}
+
+/**
  * Update a recurring MonitorSchedule (e.g. pause/resume or adjust cadence).
+ * Pass `null` for webhook_url/webhook_secret_ref to clear the stored value.
  */
 export async function updateMonitor(
   monitorId: string,
-  updates: { enabled?: boolean; cadence_hours?: number; crawl?: boolean },
+  updates: {
+    enabled?: boolean;
+    cadence_hours?: number;
+    crawl?: boolean;
+    webhook_url?: string | null;
+    webhook_secret_ref?: string | null;
+  },
   token: string,
 ): Promise<MonitorSchedule> {
   return requestJson<MonitorSchedule>(

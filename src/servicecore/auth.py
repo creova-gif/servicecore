@@ -17,13 +17,16 @@ from pydantic import BaseModel, Field
 
 __all__ = [
     "CurrentTenant",
+    "SchedulerOrTenant",
     "SlidingWindowRateLimiter",
     "TenantContext",
     "_resolve_auth_secret",
     "_verify_auth_token",
     "_verify_stripe_signature",
     "get_current_tenant",
+    "get_scheduler_or_tenant",
     "mint_auth_token",
+    "validate_scheduler_key_env",
 ]
 
 _DEV_FALLBACK_SECRET = "servicecore-dev-insecure-secret-do-not-use-in-prod"
@@ -216,3 +219,86 @@ def _verify_stripe_signature(raw_body: bytes, sig_header: str | None, secret: st
 
 
 CurrentTenant = Annotated[TenantContext, Depends(get_current_tenant)]
+
+_SCHEDULER_KEY_PREFIX = "SERVICECORE_SCHEDULER_KEY_"
+
+
+def _iter_scheduler_keys() -> list[tuple[str, str, str]]:
+    """Return (env_name, normalized_org_id, key) for each scheduler-key env var."""
+    entries: list[tuple[str, str, str]] = []
+    for name, value in os.environ.items():
+        if name.startswith(_SCHEDULER_KEY_PREFIX):
+            suffix = name[len(_SCHEDULER_KEY_PREFIX) :]
+            if suffix:
+                entries.append((name, suffix.lower(), value))
+    return entries
+
+
+def validate_scheduler_key_env() -> None:
+    """Fail fast on ambiguous SERVICECORE_SCHEDULER_KEY_* configuration.
+
+    Raises RuntimeError when two env vars normalize to the same org_id
+    (case-variant names on case-sensitive filesystems) or when two orgs share
+    an identical key value, which would make scheduler requests ambiguous.
+    """
+    by_org: dict[str, list[tuple[str, str]]] = {}
+    for name, org_id, key in _iter_scheduler_keys():
+        by_org.setdefault(org_id, []).append((name, key))
+    for org_id, entries in by_org.items():
+        if len(entries) > 1:
+            names = ", ".join(name for name, _ in entries)
+            raise RuntimeError(
+                f"Ambiguous scheduler key env vars for org '{org_id}': {names}"
+            )
+    value_to_org: dict[str, str] = {}
+    for org_id, entries in by_org.items():
+        for name, key in entries:
+            if not key:
+                continue
+            existing = value_to_org.get(key)
+            if existing is not None and existing != org_id:
+                raise RuntimeError(
+                    f"Duplicate scheduler key value shared by orgs "
+                    f"'{existing}' and '{org_id}' ({name})"
+                )
+            value_to_org[key] = org_id
+
+
+def _resolve_scheduler_org(key: str) -> str | None:
+    """Return the org_id whose scheduler key matches, or None. Constant-time."""
+    provided = key.encode("utf-8")
+    matches = {
+        org_id
+        for _, org_id, candidate in _iter_scheduler_keys()
+        if candidate and hmac.compare_digest(provided, candidate.encode("utf-8"))
+    }
+    return matches.pop() if len(matches) == 1 else None
+
+
+def get_scheduler_or_tenant(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_scheduler_key: str | None = Header(default=None, alias="X-Scheduler-Key"),
+) -> TenantContext:
+    """Authenticate POST /monitors/run-due via bearer token OR X-Scheduler-Key.
+
+    The scheduler key is consulted only when no Authorization header is present;
+    a presented-but-invalid bearer token never falls back to the scheduler path.
+    """
+    if authorization is not None:
+        return get_current_tenant(request, authorization)
+    if x_scheduler_key:
+        org_id = _resolve_scheduler_org(x_scheduler_key)
+        if org_id is not None:
+            return TenantContext(org_id=org_id, sub="scheduler")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid scheduler key",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Missing or invalid Authorization header",
+    )
+
+
+SchedulerOrTenant = Annotated[TenantContext, Depends(get_scheduler_or_tenant)]

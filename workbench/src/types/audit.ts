@@ -116,12 +116,37 @@ export interface MonitorSchedule {
   baseline_audit_id: string | null;
   last_run_at_utc: string | null;
   enabled: boolean;
+  webhook_url: string | null;
+  webhook_secret_ref: string | null;
+}
+
+export type MonitorRunOutcome = "success" | "failed";
+export type MonitorAlertOutcome = "none" | "delivered" | "delivered_unsigned" | "failed";
+
+export interface MonitorRunRecord {
+  run_id: string;
+  org_id: string;
+  monitor_id: string;
+  run_at_utc: string;
+  run_outcome: MonitorRunOutcome;
+  audit_id: string | null;
+  alert_outcome: MonitorAlertOutcome;
+  pruned: boolean;
+  error_detail: string | null;
 }
 
 export interface MonitorRunResult {
   monitor: MonitorSchedule;
-  audit: AuditBundle;
+  audit: AuditBundle | null;
   diff: DiffReport | null;
+  run_record: MonitorRunRecord | null;
+  error: string | null;
+}
+
+export interface DueMonitorsResult {
+  results: MonitorRunResult[];
+  truncated: boolean;
+  remaining_due: number;
 }
 
 export interface AuditEvent {
