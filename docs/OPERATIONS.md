@@ -118,6 +118,7 @@ SERVICECORE_WEBHOOK_SECRET="$SERVICECORE_WEBHOOK_SECRET" \
 
 - `--webhook-url` is optional; when provided, it is validated against SSRF (`validate_public_url`) and receives `monitor.regression` alerts when `new_regressions` are detected. Per-monitor `webhook_url`/`webhook_secret_ref` stored on the schedule are used when no override is passed.
 - Webhook signing secrets are read from `SERVICECORE_WEBHOOK_SECRET` (or per-monitor `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` env vars) — never pass secrets on the command line, where they leak into shell history and the process list.
+- Outbound webhook dispatch uses a managed `httpx.Client` with `trust_env=False`: `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` and env-provided CA bundles are ignored (deliberate — env proxies could reroute signed alert payloads). Deployments requiring an egress proxy must enforce it at the infrastructure layer (sidecar/egress gateway); callers that inject their own `httpx.Client` (e.g. `execute_monitor_run(client=...)`) keep full control of proxy/TLS settings.
 - `--dry-run` lists due monitors without executing them; `--max-runs` bounds executions per invocation (default `10`).
 - Output is a single JSON summary line: `{"monitors_run": <int>, "truncated": <bool>, "remaining_due": <int>, "audit_ids": [...], "failed": [{"monitor_id", "error"}], "regressions_detected": <int>}`. `truncated=true` means more monitors were due than `--max-runs` allowed — re-invoke to drain the backlog.
 

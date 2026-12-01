@@ -182,4 +182,4 @@ When `timestamp_header` is provided, `verify_webhook_signature` rejects non-inte
 | `409` | Conflict | Export or publish attempted while findings remain `PENDING`, bundle digest verification failed, or `DELETE /audits/{audit_id}` targeted an audit referenced as a monitor baseline. |
 | `413` | Payload Too Large | Request body exceeds the 1 MiB (`1,048,576` bytes) limit. |
 | `422` | Unprocessable Content | Request schema validation failure, SSRF-blocked target/webhook URL, unsafe HTML in `edited_after_snippet`, or patch-binding mismatch. |
-| `429` | Too Many Requests | Sliding-window rate limit exceeded on `POST /audits`, `POST /monitors/{monitor_id}/run`, or `POST /monitors/run-due`. Includes a `Retry-After` header (seconds). |
+| `429` | Too Many Requests | Sliding-window rate limit exceeded on `POST /audits`, `POST /monitors`, `POST /monitors/{monitor_id}/run`, or `POST /monitors/run-due`. Includes a `Retry-After` header (seconds). |

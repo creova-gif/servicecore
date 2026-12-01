@@ -532,6 +532,8 @@ def run_due_monitors(
     """
     if webhook_url is not None:
         validate_public_url(webhook_url)
+    if max_runs < 1:
+        raise ValueError("max_runs must be >= 1")
 
     current_now = _ensure_utc(now) if now is not None else datetime.now(UTC)
     due = list_due_monitors(store, org_id, now=current_now)

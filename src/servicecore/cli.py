@@ -396,6 +396,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 secret = os.environ.get(
                     _monitor_secret_env_name(event.org_id, secret_ref)
                 ) or None
+                if secret is None:
+                    print(
+                        f"ERROR: webhook_secret_ref '{secret_ref}' is not resolvable "
+                        f"({_monitor_secret_env_name(event.org_id, secret_ref)} unset); "
+                        "refusing to replay unsigned",
+                        file=sys.stderr,
+                    )
+                    return 1
             else:
                 secret = os.environ.get("SERVICECORE_WEBHOOK_SECRET") or None
             delivered = dispatch_webhook_alert(
