@@ -128,7 +128,10 @@ def validate_public_url(url: str) -> str:
     if scheme not in _ALLOWED_SCHEMES:
         raise SSRFBlockedError(f"Disallowed URL scheme: {parsed.scheme or '<empty>'}")
 
-    hostname = parsed.hostname
+    try:
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise SSRFBlockedError(f"Malformed URL hostname: {exc}") from exc
     if not hostname:
         raise SSRFBlockedError("URL is missing a hostname")
 

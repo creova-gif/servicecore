@@ -398,15 +398,17 @@ class SQLiteAuditStore:
             conn = self._connect()
             try:
                 with conn:
-                    conn.execute(
-                        "DELETE FROM audit_events WHERE org_id = ? AND audit_id = ?",
-                        (org_id, audit_id),
-                    )
                     cursor = conn.execute(
                         "DELETE FROM audits WHERE org_id = ? AND audit_id = ?",
                         (org_id, audit_id),
                     )
-                    return cursor.rowcount > 0
+                    if cursor.rowcount == 0:
+                        return False
+                    conn.execute(
+                        "DELETE FROM audit_events WHERE org_id = ? AND audit_id = ?",
+                        (org_id, audit_id),
+                    )
+                    return True
             finally:
                 self._close_if_ephemeral(conn)
 

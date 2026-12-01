@@ -1266,3 +1266,37 @@ def test_prometheus_metrics_includes_monitor_run_counters() -> None:
     assert 'servicecore_monitor_runs_total{outcome="success"} 1\n' in body
     assert 'servicecore_monitor_runs_total{outcome="failed"} 1\n' in body
     assert "servicecore_monitor_alert_failures_total 1\n" in body
+
+
+def test_delete_missing_audit_preserves_events_sqlite(tmp_path: Path) -> None:
+    """DELETE /audits/{id} on a nonexistent audit must not erase its events.
+
+    monitor.* events key to synthetic audit_ids like 'monitor:{id}' that have
+    no audits row; a 404 response must not silently delete the event trail.
+    """
+    store = SQLiteAuditStore(tmp_path / "del_events.db")
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        store=store,
+        scanner=_StubScanner(),
+        synthesizer=_StubSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    token = mint_auth_token(org_id="org-delaudit", sub="alice@example.com", secret=_AUTH_SECRET)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    store.record_event(
+        AuditEvent(
+            event_id="evt-mon-1",
+            org_id="org-delaudit",
+            audit_id="monitor:mon-1",
+            actor_sub="system:monitor-scheduler",
+            action="monitor.run_failed",
+            detail="{}",
+            created_at_utc=datetime.now(UTC),
+        )
+    )
+
+    resp = client.delete("/audits/monitor:mon-1", headers=headers)
+    assert resp.status_code == 404
+    assert len(store.list_events("org-delaudit", "monitor:mon-1")) == 1
