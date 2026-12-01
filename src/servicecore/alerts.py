@@ -203,7 +203,7 @@ def _resolve_webhook_secret(
         if not value:
             return None, True
         return value, False
-    if fallback_secret:
+    if fallback_secret is not None:
         return fallback_secret, False
     return os.environ.get("SERVICECORE_WEBHOOK_SECRET") or None, False
 
@@ -357,7 +357,7 @@ def execute_monitor_run(
         event_detail: dict[str, object] = {
             "payload": alert.model_dump(mode="json"),
             "webhook_url": effective_webhook_url,
-            "signed": secret is not None,
+            "signed": bool(secret),
         }
         if unresolvable_ref:
             run_record.alert_outcome = "failed"
@@ -365,6 +365,7 @@ def execute_monitor_run(
                 f"webhook_secret_ref '{monitor.webhook_secret_ref}' is not resolvable; "
                 "alert not sent (fail-closed)"
             )
+            event_detail["attempts"] = 0
             _record_alert_event(
                 store,
                 monitor.org_id,
@@ -382,7 +383,7 @@ def execute_monitor_run(
             )
             if delivered:
                 run_record.alert_outcome = (
-                    "delivered_unsigned" if secret is None else "delivered"
+                    "delivered_unsigned" if not secret else "delivered"
                 )
             else:
                 run_record.alert_outcome = "failed"

@@ -285,7 +285,7 @@ def get_scheduler_or_tenant(
     The scheduler key is consulted only when no Authorization header is present;
     a presented-but-invalid bearer token never falls back to the scheduler path.
     """
-    if authorization:
+    if authorization is not None:
         return get_current_tenant(request, authorization)
     if x_scheduler_key:
         org_id = _resolve_scheduler_org(x_scheduler_key)

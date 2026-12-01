@@ -196,7 +196,7 @@ Always rotate secrets via your secret manager (or `.env` in single-host deployme
 
 ### `429 Retry-After` Rate-Limit Mitigation
 
-**Symptom:** `POST /audits` or `POST /monitors/run-due` returns `429 Too Many Requests` (`{"detail": "Rate limit exceeded"}`) with a `Retry-After: <seconds>` response header.
+**Symptom:** `POST /audits`, `POST /monitors/{monitor_id}/run`, or `POST /monitors/run-due` returns `429 Too Many Requests` (`{"detail": "Rate limit exceeded"}`) with a `Retry-After: <seconds>` response header.
 
 1. **Check client behavior:** Verify callers honor the `Retry-After` header before retrying and are not stuck in a tight retry loop.
 2. **Inspect logs by `request_id`:** Filter structured JSON logs for `"status_code":429` and `"path":"/audits"` or `"/monitors/run-due"` to identify whether a single tenant (`org_id`) or automated job is exhausting the per-minute sliding window.

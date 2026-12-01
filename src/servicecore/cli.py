@@ -392,7 +392,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             detail = json.loads(event.detail)
             alert_payload = RegressionAlertPayload.model_validate(detail["payload"])
             webhook_url = str(detail["webhook_url"])
-            secret = args.webhook_secret or os.environ.get("SERVICECORE_WEBHOOK_SECRET")
+            secret = (
+                args.webhook_secret
+                if args.webhook_secret is not None
+                else os.environ.get("SERVICECORE_WEBHOOK_SECRET")
+            ) or None
             delivered = dispatch_webhook_alert(
                 webhook_url,
                 alert_payload,
