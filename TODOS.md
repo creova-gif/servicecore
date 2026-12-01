@@ -17,3 +17,19 @@ Deferred work surfaced by reviews. Each entry records its decision ID and why it
 - **Cons:** new event type + receiver-side handling; alert fatigue if cadence is tight (consider dedup/throttle).
 - **Context:** `dispatch_webhook_alert` gains `alert.failed`/`alert.delivered` audit events in Wave 19; this adds a third event kind through the same path.
 - **Effort:** human M / CC S–M. **Depends on:** Wave 19 E1/E2 (per-monitor webhook config + dispatch contract).
+
+## T3 — `alert-replay` should resolve the monitor's `webhook_secret_ref` (P3, pre-landing review 2026-12-01)
+- **What:** `servicecore alert-replay` signs replays with `--webhook-secret`/`SERVICECORE_WEBHOOK_SECRET` only; events originally dispatched under `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` are re-signed with the wrong key (receiver rejects) or misattributed in the recorded `alert.delivered` event.
+- **Why:** Replay is an operator tool; a wrong-key replay fails loudly at the receiver rather than silently, so impact is forensic confusion, not delivery fraud.
+- **Pros:** replay produces a signature the receiver accepts; recorded `signed`/`delivered` fields stay truthful.
+- **Cons:** needs a monitor lookup (event → audit → monitor) or storing the resolved env name in the original event detail.
+- **Context:** `src/servicecore/cli.py` alert-replay handler; `_resolve_webhook_secret` in `src/servicecore/alerts.py`.
+- **Effort:** human S / CC S.
+
+## T4 — Duplicate `monitor_runs` row on mid-flight store failure (P3, pre-landing review 2026-12-01)
+- **What:** `execute_monitor_run` persists a placeholder `failed` row up-front; if a later store call (`save`/`save_monitor`/`_record_alert_event`) throws, the isolation belt writes a second failed `MonitorRunRecord` — two rows for one logical run, double-counted failure metrics.
+- **Why:** Edge case (requires a store failure mid-run); run history can show phantom failures and mask a delivered alert.
+- **Pros:** single row per logical run; accurate `servicecore_monitor_runs_total`.
+- **Cons:** needs run-id propagation or upsert-by-run-id semantics.
+- **Context:** `src/servicecore/alerts.py` `execute_monitor_run` (~L270 placeholder, ~L466 belt).
+- **Effort:** human S / CC S.
