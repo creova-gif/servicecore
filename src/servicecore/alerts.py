@@ -367,7 +367,7 @@ def execute_monitor_run(
     run_record.run_outcome = "success"
     run_record.audit_id = scoped_bundle.audit_id
 
-    effective_webhook_url = webhook_url or monitor.webhook_url
+    effective_webhook_url = webhook_url or updated_monitor.webhook_url
     if effective_webhook_url is not None and diff is not None and diff.new_regressions:
         alert = build_regression_alert(
             updated_monitor,
@@ -375,7 +375,7 @@ def execute_monitor_run(
             scoped_bundle,
             now=current_now,
         )
-        secret, unresolvable_ref = _resolve_webhook_secret(monitor, webhook_secret)
+        secret, unresolvable_ref = _resolve_webhook_secret(updated_monitor, webhook_secret)
         event_detail: dict[str, object] = {
             "payload": alert.model_dump(mode="json"),
             "webhook_url": effective_webhook_url,
@@ -384,7 +384,7 @@ def execute_monitor_run(
         if unresolvable_ref:
             run_record.alert_outcome = "failed"
             event_detail["reason"] = (
-                f"webhook_secret_ref '{monitor.webhook_secret_ref}' is not resolvable; "
+                f"webhook_secret_ref '{updated_monitor.webhook_secret_ref}' is not resolvable; "
                 "alert not sent (fail-closed)"
             )
             event_detail["attempts"] = 0

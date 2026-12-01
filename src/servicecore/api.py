@@ -504,15 +504,22 @@ def create_app(
         _enforce_rate_limit(request, tenant.org_id)
         active_scanner: ScannerBackend | None = getattr(request.app.state, "scanner", None)
         active_synth: ClaudeSynthesizer | None = getattr(request.app.state, "synthesizer", None)
-        target_parsed = urlparse(body.target_url.strip())
-        if target_parsed.scheme.lower() not in ("http", "https") or not target_parsed.hostname:
+        try:
+            target_parsed = urlparse(body.target_url.strip())
+        except ValueError:
+            target_parsed = None
+        if (
+            target_parsed is None
+            or target_parsed.scheme.lower() not in ("http", "https")
+            or not target_parsed.hostname
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="target_url must be an http(s) URL",
             )
         try:
             bundle = run_audit(
-                body.target_url,
+                body.target_url.strip(),
                 scanner=active_scanner,
                 synthesizer=active_synth,
                 audit_price_usd=body.audit_price_usd,
