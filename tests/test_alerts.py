@@ -13,6 +13,7 @@ from servicecore.alerts import (
     RegressionAlertPayload,
     build_regression_alert,
     dispatch_webhook_alert,
+    execute_monitor_run,
     run_due_monitors,
     sign_webhook_payload,
     verify_webhook_signature,
@@ -25,6 +26,7 @@ from servicecore.schemas import (
     FindingEvidence,
     MonitorSchedule,
     RemediationPatch,
+    ScannerError,
     SSRFBlockedError,
 )
 
@@ -255,8 +257,9 @@ def test_run_due_monitors_respects_cadence_enabled_and_regression_webhook() -> N
             webhook_url=_PUBLIC_WEBHOOK_URL,
             client=client,
         )
-        assert [r.monitor.monitor_id for r in res1] == ["mon-due-first"]
-        assert res1[0].diff is None
+        assert [r.monitor.monitor_id for r in res1.results] == ["mon-due-first"]
+        assert res1.results[0].diff is None
+        assert res1.truncated is False
         assert posted_alerts == []
 
         # Run 2 at t0 + 24h: mon-due-first (no new regressions) and mon-not-due (now 36h elapsed) run;
@@ -271,7 +274,7 @@ def test_run_due_monitors_respects_cadence_enabled_and_regression_webhook() -> N
             webhook_url=_PUBLIC_WEBHOOK_URL,
             client=client,
         )
-        assert {r.monitor.monitor_id for r in res2} == {"mon-due-first", "mon-not-due"}
+        assert {r.monitor.monitor_id for r in res2.results} == {"mon-due-first", "mon-not-due"}
         assert posted_alerts == []
 
         # Run 3 at t1 + 24h: scanner returns f1 + f2 -> new regression on button-name -> webhook fires
@@ -285,7 +288,7 @@ def test_run_due_monitors_respects_cadence_enabled_and_regression_webhook() -> N
             webhook_url=_PUBLIC_WEBHOOK_URL,
             client=client,
         )
-        assert len(res3) == 2
+        assert len(res3.results) == 2
         assert len(posted_alerts) >= 1
         assert any(alert["rule_ids"] == ["button-name"] for alert in posted_alerts)
 
@@ -327,23 +330,28 @@ def test_post_monitors_run_due_endpoint_and_ssrf_422() -> None:
     )
     assert ssrf_resp.status_code == 422
 
-    # Org B has no monitors, returns empty list
+    # Org B has no monitors, returns empty results
     org_b_resp = client.post("/monitors/run-due", json={}, headers=org_b_headers)
     assert org_b_resp.status_code == 200
-    assert org_b_resp.json() == []
+    assert org_b_resp.json() == {"results": [], "truncated": False, "remaining_due": 0}
 
     # Org A runs its due monitor
     run_resp = client.post("/monitors/run-due", headers=org_a_headers)
     assert run_resp.status_code == 200
     payload = run_resp.json()
-    assert len(payload) == 1
-    assert payload[0]["monitor"]["monitor_id"] == mon_id
-    assert payload[0]["monitor"]["baseline_audit_id"] == payload[0]["audit"]["audit_id"]
+    assert len(payload["results"]) == 1
+    assert payload["results"][0]["monitor"]["monitor_id"] == mon_id
+    assert (
+        payload["results"][0]["monitor"]["baseline_audit_id"]
+        == payload["results"][0]["audit"]["audit_id"]
+    )
+    assert payload["results"][0]["run_record"]["run_outcome"] == "success"
+    assert payload["truncated"] is False
 
     # Calling immediately again skips the monitor since cadence_hours=12 hasn't elapsed
     run_again_resp = client.post("/monitors/run-due", json={}, headers=org_a_headers)
     assert run_again_resp.status_code == 200
-    assert run_again_resp.json() == []
+    assert run_again_resp.json()["results"] == []
 
 
 def test_sign_webhook_payload_and_dispatch_header_verification(
@@ -594,3 +602,449 @@ def test_verify_webhook_signature_timestamp_replay_window() -> None:
         )
         is False
     )
+
+
+class _RaisingScanner:
+    def __init__(self, failing_target: str) -> None:
+        self._failing_target = failing_target
+
+    def scan(self, target: str) -> list[FindingEvidence]:
+        if target == self._failing_target:
+            raise ScannerError("simulated scan failure")
+        return []
+
+
+def test_run_due_monitors_isolates_failures_and_records_run_rows() -> None:
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
+    store.save_monitor(
+        MonitorSchedule(
+            monitor_id="mon-good",
+            org_id="org-a",
+            target_url="https://example.com/good",
+            cadence_hours=24,
+        )
+    )
+    store.save_monitor(
+        MonitorSchedule(
+            monitor_id="mon-bad",
+            org_id="org-a",
+            target_url="https://example.com/bad",
+            cadence_hours=24,
+        )
+    )
+
+    report = run_due_monitors(
+        store,
+        "org-a",
+        scanner=_RaisingScanner("https://example.com/bad"),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+        now=t0,
+    )
+
+    assert len(report.results) == 2
+    by_monitor = {r.monitor.monitor_id: r for r in report.results}
+    assert by_monitor["mon-good"].run_record is not None
+    assert by_monitor["mon-good"].run_record.run_outcome == "success"
+    assert by_monitor["mon-good"].audit is not None
+    assert by_monitor["mon-bad"].run_record is not None
+    assert by_monitor["mon-bad"].run_record.run_outcome == "failed"
+    assert by_monitor["mon-bad"].audit is None
+    assert by_monitor["mon-bad"].error is not None
+
+    # Failed run still bumps last_run_at_utc so retry waits a full cadence
+    bad_monitor = store.get_monitor("org-a", "mon-bad")
+    assert bad_monitor is not None
+    assert bad_monitor.last_run_at_utc == t0
+
+    good_runs = store.list_monitor_runs("org-a", "mon-good")
+    bad_runs = store.list_monitor_runs("org-a", "mon-bad")
+    assert len(good_runs) == 1 and good_runs[0].run_outcome == "success"
+    assert len(bad_runs) == 1 and bad_runs[0].run_outcome == "failed"
+    assert bad_runs[0].error_detail is not None
+    assert store.count_monitor_runs("org-a", run_outcome="failed") == 1
+    assert store.count_monitor_runs("org-a", alert_outcome="delivered") == 0
+
+
+def test_run_due_monitors_max_runs_reports_truncation() -> None:
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 2, 0, 0, tzinfo=UTC)
+    for i in range(3):
+        store.save_monitor(
+            MonitorSchedule(
+                monitor_id=f"mon-{i}",
+                org_id="org-a",
+                target_url=f"https://example.com/{i}",
+                cadence_hours=24,
+            )
+        )
+
+    scanner = _SequenceScanner([[]])
+    report = run_due_monitors(
+        store,
+        "org-a",
+        scanner=scanner,
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+        now=t0,
+        max_runs=2,
+    )
+
+    assert len(report.results) == 2
+    assert report.truncated is True
+    assert report.remaining_due == 1
+
+
+def test_execute_monitor_run_per_monitor_webhook_fail_closed_secret_ref(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SERVICECORE_WEBHOOK_SECRET_ORG_A_SVC_MISSING_SECRET", raising=False)
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 3, 0, 0, tzinfo=UTC)
+
+    f1 = _make_finding(
+        finding_id="f-1",
+        rule_id="image-alt",
+        fingerprint="fp-1",
+        target_url="https://example.com/hook",
+    )
+    f2 = _make_finding(
+        finding_id="f-2",
+        rule_id="button-name",
+        fingerprint="fp-2",
+        target_url="https://example.com/hook",
+        selector="button.submit",
+    )
+    baseline = AuditBundle(
+        audit_id="aud-baseline",
+        org_id="org-a",
+        target_url="https://example.com/hook",
+        findings=[f1],
+    )
+    store.save(baseline)
+    monitor = MonitorSchedule(
+        monitor_id="mon-hook",
+        org_id="org-a",
+        target_url="https://example.com/hook",
+        cadence_hours=24,
+        baseline_audit_id="aud-baseline",
+        webhook_url=_PUBLIC_WEBHOOK_URL,
+        webhook_secret_ref="SVC_MISSING_SECRET",
+    )
+    store.save_monitor(monitor)
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_SequenceScanner([[f1, f2]]),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            now=t0,
+            client=client,
+        )
+
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "success"
+    # Configured-but-unresolvable secret ref fails closed: no unsigned send
+    assert result.run_record.alert_outcome == "failed"
+    assert captured == []
+
+
+def test_execute_monitor_run_per_monitor_webhook_delivers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET_ORG_A_SVC_MONITOR_SECRET", "s3cret")
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 4, 0, 0, tzinfo=UTC)
+
+    f1 = _make_finding(
+        finding_id="f-1",
+        rule_id="image-alt",
+        fingerprint="fp-1",
+        target_url="https://example.com/hook2",
+    )
+    f2 = _make_finding(
+        finding_id="f-2",
+        rule_id="button-name",
+        fingerprint="fp-2",
+        target_url="https://example.com/hook2",
+        selector="button.submit",
+    )
+    baseline = AuditBundle(
+        audit_id="aud-baseline-2",
+        org_id="org-a",
+        target_url="https://example.com/hook2",
+        findings=[f1],
+    )
+    store.save(baseline)
+    monitor = MonitorSchedule(
+        monitor_id="mon-hook2",
+        org_id="org-a",
+        target_url="https://example.com/hook2",
+        cadence_hours=24,
+        baseline_audit_id="aud-baseline-2",
+        webhook_url=_PUBLIC_WEBHOOK_URL,
+        webhook_secret_ref="SVC_MONITOR_SECRET",
+    )
+    store.save_monitor(monitor)
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_SequenceScanner([[f1, f2]]),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            now=t0,
+            client=client,
+        )
+
+    assert result.run_record is not None
+    assert result.run_record.alert_outcome == "delivered"
+    assert len(captured) == 1
+    ts_header = captured[0].headers.get("x-servicecore-timestamp")
+    assert ts_header is not None
+    assert captured[0].headers.get("x-servicecore-signature-256") == sign_webhook_payload(
+        captured[0].content, "s3cret", timestamp=ts_header
+    )
+
+
+def test_execute_monitor_run_alert_retries_and_records_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET_ORG_A_SVC_RETRY_SECRET", "retry-secret")
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 5, 0, 0, tzinfo=UTC)
+
+    f1 = _make_finding(
+        finding_id="f-1",
+        rule_id="image-alt",
+        fingerprint="fp-1",
+        target_url="https://example.com/retry",
+    )
+    f2 = _make_finding(
+        finding_id="f-2",
+        rule_id="button-name",
+        fingerprint="fp-2",
+        target_url="https://example.com/retry",
+        selector="button.submit",
+    )
+    baseline = AuditBundle(
+        audit_id="aud-baseline-3",
+        org_id="org-a",
+        target_url="https://example.com/retry",
+        findings=[f1],
+    )
+    store.save(baseline)
+    monitor = MonitorSchedule(
+        monitor_id="mon-retry",
+        org_id="org-a",
+        target_url="https://example.com/retry",
+        cadence_hours=24,
+        baseline_audit_id="aud-baseline-3",
+        webhook_url=_PUBLIC_WEBHOOK_URL,
+        webhook_secret_ref="SVC_RETRY_SECRET",
+    )
+    store.save_monitor(monitor)
+
+    attempts = {"n": 0}
+
+    def flaky_handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            return httpx.Response(500, text="boom")
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(flaky_handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_SequenceScanner([[f1, f2]]),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            now=t0,
+            client=client,
+            alert_retry_delays=(0.0, 0.0),
+        )
+
+    assert attempts["n"] == 3
+    assert result.run_record is not None
+    assert result.run_record.alert_outcome == "delivered"
+    assert result.audit is not None
+    events = store.list_events("org-a", result.audit.audit_id)
+    assert [e.action for e in events] == ["alert.delivered"]
+    assert events[0].actor_sub == "system:monitor-scheduler"
+    detail = json.loads(events[0].detail)
+    assert detail["webhook_url"] == _PUBLIC_WEBHOOK_URL
+    assert detail["signed"] is True
+    assert detail["attempts"] == 3
+    assert detail["payload"]["monitor_id"] == "mon-retry"
+
+
+def test_execute_monitor_run_alert_failure_after_retries_records_event() -> None:
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 6, 0, 0, tzinfo=UTC)
+
+    f1 = _make_finding(
+        finding_id="f-1",
+        rule_id="image-alt",
+        fingerprint="fp-1",
+        target_url="https://example.com/fail",
+    )
+    f2 = _make_finding(
+        finding_id="f-2",
+        rule_id="button-name",
+        fingerprint="fp-2",
+        target_url="https://example.com/fail",
+        selector="button.submit",
+    )
+    baseline = AuditBundle(
+        audit_id="aud-baseline-4",
+        org_id="org-a",
+        target_url="https://example.com/fail",
+        findings=[f1],
+    )
+    store.save(baseline)
+    monitor = MonitorSchedule(
+        monitor_id="mon-fail",
+        org_id="org-a",
+        target_url="https://example.com/fail",
+        cadence_hours=24,
+        baseline_audit_id="aud-baseline-4",
+        webhook_url=_PUBLIC_WEBHOOK_URL,
+    )
+    store.save_monitor(monitor)
+
+    def dead_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="down")
+
+    with httpx.Client(transport=httpx.MockTransport(dead_handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_SequenceScanner([[f1, f2]]),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            now=t0,
+            client=client,
+            alert_retry_delays=(0.0, 0.0),
+        )
+
+    assert result.run_record is not None
+    assert result.run_record.alert_outcome == "failed"
+    assert result.audit is not None
+    events = store.list_events("org-a", result.audit.audit_id)
+    assert [e.action for e in events] == ["alert.failed"]
+
+
+def test_execute_monitor_run_ssrf_webhook_url_fails_closed() -> None:
+    """Value: protects=SSRF-blocked monitor.webhook_url records alert.failed without sending;
+    fails_when=SSRFBlockedError propagates and aborts the run or an unsigned/blocked send occurs;
+    why_new=existing webhook tests cover delivery, retry, and secret-ref failure but not a
+    stored SSRF-blocked webhook_url reaching _dispatch_alert_with_retry;
+    seam=none; no_claim=none beyond protects"""
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 7, 0, 0, tzinfo=UTC)
+
+    f1 = _make_finding(
+        finding_id="f-1",
+        rule_id="image-alt",
+        fingerprint="fp-1",
+        target_url="https://example.com/ssrf",
+    )
+    f2 = _make_finding(
+        finding_id="f-2",
+        rule_id="button-name",
+        fingerprint="fp-2",
+        target_url="https://example.com/ssrf",
+        selector="button.submit",
+    )
+    baseline = AuditBundle(
+        audit_id="aud-baseline-ssrf",
+        org_id="org-a",
+        target_url="https://example.com/ssrf",
+        findings=[f1],
+    )
+    store.save(baseline)
+    monitor = MonitorSchedule(
+        monitor_id="mon-ssrf",
+        org_id="org-a",
+        target_url="https://example.com/ssrf",
+        cadence_hours=24,
+        baseline_audit_id="aud-baseline-ssrf",
+        webhook_url="http://127.0.0.1/hook",
+    )
+    store.save_monitor(monitor)
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_SequenceScanner([[f1, f2]]),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            now=t0,
+            client=client,
+            alert_retry_delays=(0.0, 0.0),
+        )
+
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "success"
+    # SSRF rejection is deterministic: no retry storm, no bytes sent
+    assert result.run_record.alert_outcome == "failed"
+    assert captured == []
+    assert result.audit is not None
+    events = store.list_events("org-a", result.audit.audit_id)
+    assert [e.action for e in events] == ["alert.failed"]
+
+
+def test_run_due_monitors_isolation_belt_records_failed_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Value: protects=per-monitor isolation belt: an unexpected executor exception still
+    yields a failed MonitorRunResult + persisted failed run row instead of aborting the sweep;
+    fails_when=the try/except around execute_monitor_run is removed or swallows without recording;
+    why_new=existing isolation test covers scanner failures inside the executor, not an
+    executor-level raise escaping to the sweep loop;
+    seam=none; no_claim=none beyond protects"""
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 8, 0, 0, tzinfo=UTC)
+    store.save_monitor(
+        MonitorSchedule(
+            monitor_id="mon-belt",
+            org_id="org-a",
+            target_url="https://example.com/belt",
+            cadence_hours=24,
+        )
+    )
+
+    def _boom(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("unexpected executor bug")
+
+    monkeypatch.setattr("servicecore.alerts.execute_monitor_run", _boom)
+
+    report = run_due_monitors(store, "org-a", now=t0)
+
+    assert len(report.results) == 1
+    result = report.results[0]
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "failed"
+    assert result.run_record.error_detail is not None
+    assert "unexpected executor bug" in result.run_record.error_detail
+    assert result.error is not None
+    persisted = store.list_monitor_runs("org-a", "mon-belt")
+    assert len(persisted) == 1
+    assert persisted[0].run_outcome == "failed"

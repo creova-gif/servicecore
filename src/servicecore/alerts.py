@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
+import re
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -16,19 +19,29 @@ from servicecore.exporter import diff_bundles
 from servicecore.scanners import ScannerBackend, validate_public_url
 from servicecore.schemas import (
     AuditBundle,
+    AuditEvent,
     DiffReport,
+    MonitorRunRecord,
     MonitorRunResult,
     MonitorSchedule,
+    SSRFBlockedError,
 )
 from servicecore.synthesizer import ClaudeSynthesizer
 
 if TYPE_CHECKING:
     from servicecore.api import AuditStore
 
+logger = logging.getLogger(__name__)
+
+_ALERT_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
+
 __all__ = [
+    "DueMonitorsResult",
     "RegressionAlertPayload",
     "build_regression_alert",
     "dispatch_webhook_alert",
+    "execute_monitor_run",
+    "list_due_monitors",
     "run_due_monitors",
     "sign_webhook_payload",
     "verify_webhook_signature",
@@ -138,7 +151,11 @@ def dispatch_webhook_alert(
     body_bytes = json.dumps(
         payload.model_dump(mode="json"), separators=(",", ":"), sort_keys=True
     ).encode("utf-8")
-    secret = signing_secret if signing_secret is not None else os.environ.get("SERVICECORE_WEBHOOK_SECRET")
+    secret = (
+        signing_secret
+        if signing_secret is not None
+        else os.environ.get("SERVICECORE_WEBHOOK_SECRET")
+    ) or None
     ts = str(int(time.time()))
     headers = {
         "Content-Type": "application/json",
@@ -157,6 +174,272 @@ def dispatch_webhook_alert(
         return bool(response.is_success)
 
 
+class DueMonitorsResult(BaseModel):
+    """Outcome of a run-due sweep: per-monitor results plus bound/truncation metadata."""
+
+    results: list[MonitorRunResult] = Field(default_factory=list)
+    truncated: bool = False
+    remaining_due: int = 0
+
+
+def _monitor_secret_env_name(org_id: str, ref: str) -> str:
+    """Per-org webhook secret env name: SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>.
+
+    Org ids are normalized to uppercase with non-alphanumerics folded to ``_``
+    (same convention as SERVICECORE_SCHEDULER_KEY_<ORG_ID>), so a tenant cannot
+    reference another tenant's secret env var by guessing a ref.
+    """
+    org_suffix = re.sub(r"[^A-Za-z0-9]", "_", org_id).upper()
+    return f"SERVICECORE_WEBHOOK_SECRET_{org_suffix}_{ref}"
+
+
+def _resolve_webhook_secret(
+    monitor: MonitorSchedule,
+    fallback_secret: str | None,
+) -> tuple[str | None, bool]:
+    """Resolve the alert signing secret; returns (secret, unresolvable_configured_ref)."""
+    if monitor.webhook_secret_ref:
+        value = os.environ.get(_monitor_secret_env_name(monitor.org_id, monitor.webhook_secret_ref))
+        if not value:
+            return None, True
+        return value, False
+    if fallback_secret:
+        return fallback_secret, False
+    return os.environ.get("SERVICECORE_WEBHOOK_SECRET") or None, False
+
+
+def _dispatch_alert_with_retry(
+    webhook_url: str,
+    payload: RegressionAlertPayload,
+    *,
+    signing_secret: str | None,
+    client: httpx.Client | None,
+    delays: tuple[float, ...] = _ALERT_RETRY_DELAYS,
+) -> tuple[bool, int]:
+    """POST the alert with bounded retries on transient failures.
+
+    SSRF-blocked URLs fail immediately without retry (deterministic rejection);
+    transport errors and non-2xx responses retry up to len(delays)+1 attempts.
+    Returns (delivered, attempts_made).
+    """
+    attempts = len(delays) + 1
+    for attempt in range(attempts):
+        try:
+            if dispatch_webhook_alert(
+                webhook_url,
+                payload,
+                signing_secret=signing_secret,
+                client=client,
+            ):
+                return True, attempt + 1
+        except SSRFBlockedError:
+            return False, attempt + 1
+        except Exception as exc:  # noqa: BLE001 - transient transport error, retried below
+            logger.warning("webhook dispatch attempt %d failed: %s", attempt + 1, exc)
+        if attempt < len(delays):
+            time.sleep(delays[attempt])
+    return False, attempts
+
+
+def _record_alert_event(
+    store: AuditStore,
+    org_id: str,
+    audit_id: str,
+    action: str,
+    detail: dict[str, object],
+) -> None:
+    """Persist an alert.delivered/alert.failed audit event for replay/audit trail."""
+    store.record_event(
+        AuditEvent(
+            event_id=f"evt-{uuid.uuid4().hex[:12]}",
+            org_id=org_id,
+            audit_id=audit_id,
+            actor_sub="system:monitor-scheduler",
+            action=action,
+            detail=json.dumps(detail, sort_keys=True),
+            created_at_utc=datetime.now(UTC),
+        )
+    )
+
+
+def execute_monitor_run(
+    store: AuditStore,
+    monitor: MonitorSchedule,
+    *,
+    scanner: ScannerBackend | None = None,
+    synthesizer: ClaudeSynthesizer | None = None,
+    now: datetime | None = None,
+    webhook_url: str | None = None,
+    webhook_secret: str | None = None,
+    client: httpx.Client | None = None,
+    propagate_errors: bool = False,
+    alert_retry_delays: tuple[float, ...] = _ALERT_RETRY_DELAYS,
+) -> MonitorRunResult:
+    """Execute one monitor run end-to-end and persist its MonitorRunRecord.
+
+    Shared by the manual run endpoint and the scheduler due-sweep so both paths
+    produce identical run rows, baseline updates, and alert dispatch. When
+    ``propagate_errors`` is True the original exception is re-raised after the
+    failure is recorded (manual endpoint maps it to HTTP 400).
+    """
+    current_now = _ensure_utc(now) if now is not None else datetime.now(UTC)
+    run_record = MonitorRunRecord(
+        run_id=f"run-{uuid.uuid4().hex[:12]}",
+        org_id=monitor.org_id,
+        monitor_id=monitor.monitor_id,
+        run_at_utc=current_now,
+        run_outcome="failed",
+    )
+    store.save_monitor_run(run_record)
+
+    try:
+        bundle = run_audit(
+            monitor.target_url,
+            scanner=scanner,
+            synthesizer=synthesizer,
+            crawl=monitor.crawl,
+            max_pages=monitor.max_pages,
+            max_pdfs=monitor.max_pdfs,
+        )
+    except Exception as exc:
+        run_record.error_detail = str(exc)[:500]
+        updated_monitor = monitor.model_copy(update={"last_run_at_utc": current_now})
+        store.save_monitor(updated_monitor)
+        store.save_monitor_run(run_record)
+        store.record_event(
+            AuditEvent(
+                event_id=f"evt-{uuid.uuid4().hex[:12]}",
+                org_id=monitor.org_id,
+                audit_id=f"monitor:{monitor.monitor_id}",
+                actor_sub="system:monitor-scheduler",
+                action="monitor.run_failed",
+                detail=json.dumps({"error": str(exc)[:500], "run_id": run_record.run_id}, sort_keys=True),
+                created_at_utc=current_now,
+            )
+        )
+        if propagate_errors:
+            raise
+        return MonitorRunResult(
+            monitor=updated_monitor,
+            run_record=run_record,
+            error=str(exc),
+        )
+
+    scoped_bundle = bundle.model_copy(update={"org_id": monitor.org_id})
+    store.save(scoped_bundle)
+
+    diff: DiffReport | None = None
+    if monitor.baseline_audit_id is not None:
+        baseline = store.get(monitor.org_id, monitor.baseline_audit_id)
+        if baseline is not None:
+            diff = diff_bundles(baseline, scoped_bundle)
+
+    updated_monitor = monitor.model_copy(
+        update={
+            "baseline_audit_id": scoped_bundle.audit_id,
+            "last_run_at_utc": current_now,
+        }
+    )
+    store.save_monitor(updated_monitor)
+
+    run_record.run_outcome = "success"
+    run_record.audit_id = scoped_bundle.audit_id
+
+    effective_webhook_url = webhook_url or monitor.webhook_url
+    if effective_webhook_url is not None and diff is not None and diff.new_regressions:
+        alert = build_regression_alert(
+            updated_monitor,
+            diff,
+            scoped_bundle,
+            now=current_now,
+        )
+        secret, unresolvable_ref = _resolve_webhook_secret(monitor, webhook_secret)
+        event_detail: dict[str, object] = {
+            "payload": alert.model_dump(mode="json"),
+            "webhook_url": effective_webhook_url,
+            "signed": secret is not None,
+        }
+        if unresolvable_ref:
+            run_record.alert_outcome = "failed"
+            event_detail["reason"] = (
+                f"webhook_secret_ref '{monitor.webhook_secret_ref}' is not resolvable; "
+                "alert not sent (fail-closed)"
+            )
+            _record_alert_event(
+                store,
+                monitor.org_id,
+                scoped_bundle.audit_id,
+                "alert.failed",
+                event_detail,
+            )
+        else:
+            delivered, attempts_made = _dispatch_alert_with_retry(
+                effective_webhook_url,
+                alert,
+                signing_secret=secret,
+                client=client,
+                delays=alert_retry_delays,
+            )
+            if delivered:
+                run_record.alert_outcome = (
+                    "delivered_unsigned" if secret is None else "delivered"
+                )
+            else:
+                run_record.alert_outcome = "failed"
+            event_detail["attempts"] = attempts_made
+            if not delivered:
+                event_detail["reason"] = "dispatch failed after retries"
+            _record_alert_event(
+                store,
+                monitor.org_id,
+                scoped_bundle.audit_id,
+                "alert.delivered" if delivered else "alert.failed",
+                event_detail,
+            )
+
+    store.save_monitor_run(run_record)
+    return MonitorRunResult(
+        monitor=updated_monitor,
+        audit=scoped_bundle,
+        diff=diff,
+        run_record=run_record,
+    )
+
+
+def list_due_monitors(
+    store: AuditStore,
+    org_id: str,
+    *,
+    now: datetime | None = None,
+) -> list[MonitorSchedule]:
+    """Return enabled monitors for org_id whose cadence has elapsed, fully materialized.
+
+    Pages through ``list_monitors_for_org`` before any monitor is executed:
+    ``save_monitor`` mutates the ``updated_at_utc`` ordering key, so iterating
+    while running would silently skip or reorder monitors.
+    """
+    current_now = _ensure_utc(now) if now is not None else datetime.now(UTC)
+    due: list[MonitorSchedule] = []
+    offset = 0
+    page_size = 200
+    while True:
+        page = store.list_monitors_for_org(org_id, limit=page_size, offset=offset)
+        if not page:
+            break
+        for monitor in page:
+            if not monitor.enabled:
+                continue
+            if monitor.last_run_at_utc is not None:
+                elapsed = current_now - _ensure_utc(monitor.last_run_at_utc)
+                if elapsed < timedelta(hours=monitor.cadence_hours):
+                    continue
+            due.append(monitor)
+        if len(page) < page_size:
+            break
+        offset += page_size
+    return due
+
+
 def run_due_monitors(
     store: AuditStore,
     org_id: str,
@@ -167,61 +450,51 @@ def run_due_monitors(
     webhook_url: str | None = None,
     webhook_secret: str | None = None,
     client: httpx.Client | None = None,
-) -> list[MonitorRunResult]:
-    """Execute all enabled monitors for org_id whose cadence has elapsed."""
+    max_runs: int = 10,
+) -> DueMonitorsResult:
+    """Execute due monitors with per-monitor isolation and a per-invocation bound.
+
+    ``max_runs`` bounds work per invocation (Cloud Run's request deadline);
+    overflow is reported via ``truncated``/``remaining_due``. Each monitor is
+    isolated — one failure records a failed run row and does not abort the sweep.
+    """
     if webhook_url is not None:
         validate_public_url(webhook_url)
 
     current_now = _ensure_utc(now) if now is not None else datetime.now(UTC)
+    due = list_due_monitors(store, org_id, now=current_now)
+    remaining_due = max(0, len(due) - max_runs)
     results: list[MonitorRunResult] = []
-
-    for monitor in store.list_monitors_for_org(org_id):
-        if not monitor.enabled:
-            continue
-        if monitor.last_run_at_utc is not None:
-            elapsed = current_now - _ensure_utc(monitor.last_run_at_utc)
-            if elapsed < timedelta(hours=monitor.cadence_hours):
-                continue
-
-        bundle = run_audit(
-            monitor.target_url,
-            scanner=scanner,
-            synthesizer=synthesizer,
-            crawl=monitor.crawl,
-            max_pages=monitor.max_pages,
-            max_pdfs=monitor.max_pdfs,
-        )
-        scoped_bundle = bundle.model_copy(update={"org_id": org_id})
-        store.save(scoped_bundle)
-
-        diff: DiffReport | None = None
-        if monitor.baseline_audit_id is not None:
-            baseline = store.get(org_id, monitor.baseline_audit_id)
-            if baseline is not None:
-                diff = diff_bundles(baseline, scoped_bundle)
-
-        updated_monitor = monitor.model_copy(
-            update={
-                "baseline_audit_id": scoped_bundle.audit_id,
-                "last_run_at_utc": current_now,
-            }
-        )
-        store.save_monitor(updated_monitor)
-
-        if webhook_url is not None and diff is not None and diff.new_regressions:
-            alert = build_regression_alert(
-                updated_monitor,
-                diff,
-                scoped_bundle,
-                now=current_now,
+    for monitor in due[:max_runs]:
+        try:
+            results.append(
+                execute_monitor_run(
+                    store,
+                    monitor,
+                    scanner=scanner,
+                    synthesizer=synthesizer,
+                    now=current_now,
+                    webhook_url=webhook_url,
+                    webhook_secret=webhook_secret,
+                    client=client,
+                )
             )
-            dispatch_webhook_alert(
-                webhook_url,
-                alert,
-                signing_secret=webhook_secret,
-                client=client,
+        except Exception as exc:  # noqa: BLE001 - isolation belt: executor records failures; a bug here must not abort the sweep
+            run_record = MonitorRunRecord(
+                run_id=f"run-{uuid.uuid4().hex[:12]}",
+                org_id=org_id,
+                monitor_id=monitor.monitor_id,
+                run_at_utc=current_now,
+                run_outcome="failed",
+                error_detail=str(exc)[:500],
+            )
+            store.save_monitor_run(run_record)
+            results.append(
+                MonitorRunResult(monitor=monitor, run_record=run_record, error=str(exc))
             )
 
-        results.append(MonitorRunResult(monitor=updated_monitor, audit=scoped_bundle, diff=diff))
-
-    return results
+    return DueMonitorsResult(
+        results=results,
+        truncated=remaining_due > 0,
+        remaining_due=remaining_due,
+    )

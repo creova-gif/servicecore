@@ -6,7 +6,7 @@ import io
 import json
 import logging
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -22,12 +22,13 @@ from servicecore.schemas import (
     AuditTelemetry,
     FindingEvidence,
     FindingReview,
+    MonitorRunRecord,
     MonitorSchedule,
     RemediationPatch,
     SeverityLevel,
     UnsignedFindingError,
 )
-from servicecore.store import SQLiteAuditStore
+from servicecore.store import SQLiteAuditStore, prune_audits
 
 _AUTH_SECRET = "enterprise-hardening-test-secret-32b"
 
@@ -1105,3 +1106,163 @@ def test_sqlite_online_backup_preserves_all_tables_and_integrity(tmp_path: Path)
         "total_monitors": 1,
         "processed_stripe_events": 1,
     }
+
+
+def _make_bundle(audit_id: str, org_id: str, *, age_days: float, signed: bool = False) -> AuditBundle:
+    created = datetime.now(UTC) - timedelta(days=age_days)
+    bundle = AuditBundle(
+        audit_id=audit_id,
+        org_id=org_id,
+        target_url="https://prune.example.com",
+        created_at_utc=created,
+    )
+    if signed:
+        bundle = bundle.model_copy(update={"evidence_digest": "d" * 64})
+    return bundle
+
+
+def _seed_prune_fixture(store: object) -> None:
+    """Seed one of each prune outcome plus a monitor_runs row for the deletable audit."""
+    store.save(_make_bundle("aud-old-plain", "org-prune", age_days=40))  # type: ignore[attr-defined]
+    store.save(_make_bundle("aud-old-signed", "org-prune", age_days=40, signed=True))  # type: ignore[attr-defined]
+    store.save(_make_bundle("aud-old-baseline", "org-prune", age_days=40))  # type: ignore[attr-defined]
+    store.save(_make_bundle("aud-recent", "org-prune", age_days=1))  # type: ignore[attr-defined]
+    store.save(_make_bundle("aud-other-org", "org-other", age_days=40))  # type: ignore[attr-defined]
+    store.save_monitor(  # type: ignore[attr-defined]
+        MonitorSchedule(
+            monitor_id="mon-prune",
+            org_id="org-prune",
+            target_url="https://prune.example.com",
+            baseline_audit_id="aud-old-baseline",
+        )
+    )
+    for audit_id in ("aud-old-plain", "aud-old-baseline", "aud-old-signed"):
+        store.save_monitor_run(  # type: ignore[attr-defined]
+            MonitorRunRecord(
+                run_id=f"run-{audit_id}",
+                org_id="org-prune",
+                monitor_id="mon-prune",
+                run_at_utc=datetime.now(UTC) - timedelta(days=39),
+                run_outcome="success",
+                audit_id=audit_id,
+            )
+        )
+        store.record_event(  # type: ignore[attr-defined]
+            AuditEvent(
+                event_id=f"evt-{audit_id}",
+                org_id="org-prune",
+                audit_id=audit_id,
+                actor_sub="system:monitor-scheduler",
+                action="audit.created",
+                detail="seed",
+                created_at_utc=datetime.now(UTC),
+            )
+        )
+
+
+def _assert_prune_outcome(store: object) -> None:
+    cutoff = datetime.now(UTC) - timedelta(days=30)
+    stats = prune_audits(store, "org-prune", cutoff)  # type: ignore[arg-type]
+    assert stats == {
+        "deleted": 1,
+        "skipped_recent": 1,
+        "skipped_signed": 1,
+        "skipped_referenced": 1,
+    }
+
+    assert store.get("org-prune", "aud-old-plain") is None  # type: ignore[attr-defined]
+    assert store.get("org-prune", "aud-old-signed") is not None  # type: ignore[attr-defined]
+    assert store.get("org-prune", "aud-old-baseline") is not None  # type: ignore[attr-defined]
+    assert store.get("org-prune", "aud-recent") is not None  # type: ignore[attr-defined]
+    assert store.get("org-other", "aud-other-org") is not None  # type: ignore[attr-defined]
+
+    # delete_audit cascade removed the plain audit's events; others retained
+    assert store.list_events("org-prune", "aud-old-plain") == []  # type: ignore[attr-defined]
+    assert len(store.list_events("org-prune", "aud-old-signed")) == 1  # type: ignore[attr-defined]
+
+    # monitor_runs tombstoned only for the deleted audit
+    runs = {r.audit_id: r for r in store.list_monitor_runs("org-prune", "mon-prune")}  # type: ignore[attr-defined]
+    assert runs["aud-old-plain"].pruned is True
+    assert runs["aud-old-signed"].pruned is False
+    assert runs["aud-old-baseline"].pruned is False
+
+
+def test_prune_audits_in_memory_and_sqlite(tmp_path: Path) -> None:
+    mem = InMemoryAuditStore()
+    _seed_prune_fixture(mem)
+    _assert_prune_outcome(mem)
+
+    lite = SQLiteAuditStore(tmp_path / "prune.db")
+    _seed_prune_fixture(lite)
+    _assert_prune_outcome(lite)
+
+
+def test_get_event_by_id_and_mark_monitor_runs_pruned(tmp_path: Path) -> None:
+    for store in (InMemoryAuditStore(), SQLiteAuditStore(tmp_path / "events.db")):
+        event = AuditEvent(
+            event_id="evt-lookup-1",
+            org_id="org-ev",
+            audit_id="aud-ev",
+            actor_sub="system:monitor-scheduler",
+            action="alert.delivered",
+            detail='{"payload": {}}',
+            created_at_utc=datetime.now(UTC),
+        )
+        store.record_event(event)
+        assert store.get_event_by_id("evt-lookup-1") == event
+        assert store.get_event_by_id("evt-missing") is None
+
+        run = MonitorRunRecord(
+            run_id="run-ev-1",
+            org_id="org-ev",
+            monitor_id="mon-ev",
+            run_at_utc=datetime.now(UTC),
+            run_outcome="success",
+            audit_id="aud-ev",
+        )
+        store.save_monitor_run(run)
+        assert store.mark_monitor_runs_pruned("org-ev", "aud-ev") == 1
+        assert store.mark_monitor_runs_pruned("org-ev", "aud-ev") == 0
+        listed = store.list_monitor_runs("org-ev", "mon-ev")
+        assert listed[0].pruned is True
+
+
+def test_prometheus_metrics_includes_monitor_run_counters() -> None:
+    """Value: protects=/metrics/prometheus monitor_runs and alert_failures counters wired to
+    count_monitor_runs; fails_when=the new metric lines are dropped or miscounted;
+    why_new=existing prometheus test predates the Wave 19 metrics and asserts only old names;
+    seam=none; no_claim=none beyond protects"""
+    store = InMemoryAuditStore()
+    app = create_app(auth_secret=_AUTH_SECRET, store=store)
+    client = TestClient(app)
+
+    now = datetime.now(UTC)
+    store.save_monitor_run(
+        MonitorRunRecord(
+            run_id="run-metric-ok",
+            org_id="org-metric",
+            monitor_id="mon-metric",
+            run_at_utc=now,
+            run_outcome="success",
+            audit_id="aud-metric-1",
+            alert_outcome="delivered",
+        )
+    )
+    store.save_monitor_run(
+        MonitorRunRecord(
+            run_id="run-metric-bad",
+            org_id="org-metric",
+            monitor_id="mon-metric",
+            run_at_utc=now,
+            run_outcome="failed",
+            alert_outcome="failed",
+            error_detail="scanner exploded",
+        )
+    )
+
+    resp = client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'servicecore_monitor_runs_total{outcome="success"} 1\n' in body
+    assert 'servicecore_monitor_runs_total{outcome="failed"} 1\n' in body
+    assert "servicecore_monitor_alert_failures_total 1\n" in body

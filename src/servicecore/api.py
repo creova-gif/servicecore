@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from servicecore.alerts import run_due_monitors
+from servicecore.alerts import DueMonitorsResult, execute_monitor_run, run_due_monitors
 from servicecore.auth import (
     _DEV_FALLBACK_SECRET,
     TenantContext,
@@ -24,6 +24,9 @@ from servicecore.auth import (
 )
 from servicecore.auth import (
     CurrentTenant as CurrentTenant,  # noqa: PLC0414
+)
+from servicecore.auth import (
+    SchedulerOrTenant as SchedulerOrTenant,  # noqa: PLC0414
 )
 from servicecore.auth import (
     SlidingWindowRateLimiter as SlidingWindowRateLimiter,  # noqa: PLC0414
@@ -36,6 +39,9 @@ from servicecore.auth import (
 )
 from servicecore.auth import (
     _verify_stripe_signature as _verify_stripe_signature,  # noqa: PLC0414
+)
+from servicecore.auth import (
+    validate_scheduler_key_env as validate_scheduler_key_env,  # noqa: PLC0414
 )
 from servicecore.cli import run_audit
 from servicecore.exporter import (
@@ -56,6 +62,7 @@ from servicecore.schemas import (
     DiffReport,
     EvidenceMismatchError,
     FindingReview,
+    MonitorRunRecord,
     MonitorRunResult,
     MonitorSchedule,
     ScannerError,
@@ -159,6 +166,8 @@ class CreateMonitorRequest(BaseModel):
     crawl: bool = False
     max_pages: int = Field(default=5, ge=1, le=20)
     max_pdfs: int = Field(default=5, ge=0, le=20)
+    webhook_url: str | None = None
+    webhook_secret_ref: str | None = Field(default=None, pattern=r"^[A-Z0-9_]+$")
 
 
 class UpdateMonitorRequest(BaseModel):
@@ -167,6 +176,8 @@ class UpdateMonitorRequest(BaseModel):
     enabled: bool | None = None
     cadence_hours: int | None = Field(default=None, ge=1, le=720)
     crawl: bool | None = None
+    webhook_url: str | None = None
+    webhook_secret_ref: str | None = Field(default=None, pattern=r"^[A-Z0-9_]+$")
 
 
 class DeleteResponse(BaseModel):
@@ -276,6 +287,7 @@ def create_app(
     enable_docs: bool | None = None,
 ) -> FastAPI:
     """Build and configure the ServiceCore FastAPI application."""
+    validate_scheduler_key_env()
     started_at = time.monotonic()
     resolved_docs = (
         enable_docs
@@ -419,6 +431,10 @@ def create_app(
     @app.get("/metrics/prometheus", tags=["Operations"])
     def metrics_prometheus_endpoint(request: Request) -> Response:
         metrics = _collect_metrics(request)
+        active_store: AuditStore = request.app.state.store
+        monitor_runs_success = active_store.count_monitor_runs(None, run_outcome="success")
+        monitor_runs_failed = active_store.count_monitor_runs(None, run_outcome="failed")
+        alert_failures = active_store.count_monitor_runs(None, alert_outcome="failed")
         lines = [
             "# HELP servicecore_audits_total Total number of stored accessibility audits.",
             "# TYPE servicecore_audits_total gauge",
@@ -432,6 +448,13 @@ def create_app(
             "# HELP servicecore_uptime_seconds Application uptime in seconds.",
             "# TYPE servicecore_uptime_seconds gauge",
             f"servicecore_uptime_seconds {metrics.uptime_seconds}",
+            "# HELP servicecore_monitor_runs_total Total monitor runs by outcome.",
+            "# TYPE servicecore_monitor_runs_total counter",
+            f'servicecore_monitor_runs_total{{outcome="success"}} {monitor_runs_success}',
+            f'servicecore_monitor_runs_total{{outcome="failed"}} {monitor_runs_failed}',
+            "# HELP servicecore_monitor_alert_failures_total Total failed monitor alert deliveries.",
+            "# TYPE servicecore_monitor_alert_failures_total counter",
+            f"servicecore_monitor_alert_failures_total {alert_failures}",
         ]
         return Response(
             content="\n".join(lines) + "\n",
@@ -590,6 +613,14 @@ def create_app(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
+        if body.webhook_url is not None:
+            try:
+                validate_public_url(body.webhook_url)
+            except (SSRFBlockedError, ScannerError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"webhook_url rejected: {exc}",
+                ) from exc
 
         active_store: AuditStore = request.app.state.store
         monitor = MonitorSchedule(
@@ -600,6 +631,8 @@ def create_app(
             crawl=body.crawl,
             max_pages=body.max_pages,
             max_pdfs=body.max_pdfs,
+            webhook_url=body.webhook_url,
+            webhook_secret_ref=body.webhook_secret_ref,
         )
         active_store.save_monitor(monitor)
         return monitor
@@ -633,6 +666,19 @@ def create_app(
             updates["cadence_hours"] = body.cadence_hours
         if body.crawl is not None:
             updates["crawl"] = body.crawl
+        fields_set = body.model_fields_set
+        if "webhook_url" in fields_set:
+            if body.webhook_url is not None:
+                try:
+                    validate_public_url(body.webhook_url)
+                except (SSRFBlockedError, ScannerError) as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=f"webhook_url rejected: {exc}",
+                    ) from exc
+            updates["webhook_url"] = body.webhook_url
+        if "webhook_secret_ref" in fields_set:
+            updates["webhook_secret_ref"] = body.webhook_secret_ref
 
         updated = monitor.model_copy(update=updates) if updates else monitor
         if updates:
@@ -650,6 +696,21 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Monitor not found")
         return DeleteResponse(deleted=True)
 
+    @app.get("/monitors/{monitor_id}/runs", response_model=list[MonitorRunRecord])
+    def list_monitor_runs_endpoint(
+        monitor_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[MonitorRunRecord]:
+        active_store: AuditStore = request.app.state.store
+        if active_store.get_monitor(tenant.org_id, monitor_id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Monitor not found")
+        return active_store.list_monitor_runs(
+            tenant.org_id, monitor_id, limit=limit, offset=offset
+        )
+
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)
     def run_monitor_endpoint(
         monitor_id: str,
@@ -660,17 +721,17 @@ def create_app(
         monitor = active_store.get_monitor(tenant.org_id, monitor_id)
         if monitor is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Monitor not found")
+        _enforce_rate_limit(request, tenant.org_id)
 
         active_scanner: ScannerBackend | None = getattr(request.app.state, "scanner", None)
         active_synth: ClaudeSynthesizer | None = getattr(request.app.state, "synthesizer", None)
         try:
-            bundle = run_audit(
-                monitor.target_url,
+            return execute_monitor_run(
+                active_store,
+                monitor,
                 scanner=active_scanner,
                 synthesizer=active_synth,
-                crawl=monitor.crawl,
-                max_pages=monitor.max_pages,
-                max_pdfs=monitor.max_pdfs,
+                propagate_errors=True,
             )
         except ScannerError as exc:
             raise HTTPException(
@@ -678,30 +739,12 @@ def create_app(
                 detail=str(exc),
             ) from exc
 
-        scoped_bundle = bundle.model_copy(update={"org_id": tenant.org_id})
-        active_store.save(scoped_bundle)
-
-        diff: DiffReport | None = None
-        if monitor.baseline_audit_id is not None:
-            baseline = active_store.get(tenant.org_id, monitor.baseline_audit_id)
-            if baseline is not None:
-                diff = diff_bundles(baseline, scoped_bundle)
-
-        updated_monitor = monitor.model_copy(
-            update={
-                "baseline_audit_id": scoped_bundle.audit_id,
-                "last_run_at_utc": datetime.now(UTC),
-            }
-        )
-        active_store.save_monitor(updated_monitor)
-        return MonitorRunResult(monitor=updated_monitor, audit=scoped_bundle, diff=diff)
-
-    @app.post("/monitors/run-due", response_model=list[MonitorRunResult])
+    @app.post("/monitors/run-due", response_model=DueMonitorsResult)
     def run_due_monitors_endpoint(
         request: Request,
-        tenant: CurrentTenant,
+        tenant: SchedulerOrTenant,
         body: RunDueMonitorsRequest | None = None,
-    ) -> list[MonitorRunResult]:
+    ) -> DueMonitorsResult:
         _enforce_rate_limit(request, tenant.org_id)
         active_store: AuditStore = request.app.state.store
         active_scanner: ScannerBackend | None = getattr(request.app.state, "scanner", None)

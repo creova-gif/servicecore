@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 __all__ = [
+    "AlertOutcome",
     "AuditBundle",
     "AuditEvent",
     "AuditSummary",
@@ -18,11 +19,13 @@ __all__ = [
     "EvidenceMismatchError",
     "FindingEvidence",
     "FindingReview",
+    "MonitorRunRecord",
     "MonitorRunResult",
     "MonitorSchedule",
     "PatchKind",
     "RemediationPatch",
     "ReviewStatus",
+    "RunOutcome",
     "SSRFBlockedError",
     "ScannerBlockedError",
     "ScannerError",
@@ -37,6 +40,8 @@ SeverityLevel = Literal["critical", "serious", "moderate", "minor"]
 PatchKind = Literal["html_diff", "pdf_tag_action"]
 ReviewStatus = Literal["PENDING", "APPROVED", "REJECTED", "EDITED"]
 DiffStatus = Literal["NEW_REGRESSION", "FIXED", "PERSISTENT"]
+RunOutcome = Literal["success", "failed"]
+AlertOutcome = Literal["none", "delivered", "delivered_unsigned", "failed"]
 
 
 class ScannerError(Exception):
@@ -191,14 +196,32 @@ class MonitorSchedule(BaseModel):
     baseline_audit_id: str | None = None
     last_run_at_utc: datetime | None = None
     enabled: bool = True
+    webhook_url: str | None = None
+    webhook_secret_ref: str | None = Field(default=None, pattern=r"^[A-Z0-9_]+$")
+
+
+class MonitorRunRecord(BaseModel):
+    """Durable record of a single monitor execution, including failures and alert outcome."""
+
+    run_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    monitor_id: str = Field(min_length=1)
+    run_at_utc: datetime
+    run_outcome: RunOutcome
+    audit_id: str | None = None
+    alert_outcome: AlertOutcome = "none"
+    pruned: bool = False
+    error_detail: str | None = None
 
 
 class MonitorRunResult(BaseModel):
     """Result of executing a scheduled monitor run, with optional baseline diff."""
 
     monitor: MonitorSchedule
-    audit: AuditBundle
+    audit: AuditBundle | None = None
     diff: DiffReport | None = None
+    run_record: MonitorRunRecord | None = None
+    error: str | None = None
 
 
 class AuditSummary(BaseModel):

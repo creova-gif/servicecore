@@ -143,7 +143,10 @@ def validate_public_url(url: str) -> str:
             raise SSRFBlockedError(f"Blocked non-global IP literal: {hostname}")
         return url
 
-    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise SSRFBlockedError(f"Invalid port in URL for {hostname}: {exc}") from exc
     try:
         addr_infos = socket.getaddrinfo(normalized_host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
