@@ -11,6 +11,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
+
 from servicecore.crawler import CrawlConfig, SiteCrawlScanner
 from servicecore.exporter import (
     diff_bundles,
@@ -156,7 +158,6 @@ def build_parser() -> argparse.ArgumentParser:
     monitors_p.add_argument("--db-path", required=True, type=Path, help="Path to SQLiteAuditStore database")
     monitors_p.add_argument("--org-id", required=True, help="Organization ID to run due monitors for")
     monitors_p.add_argument("--webhook-url", default=None, help="Optional webhook URL for regression alerts")
-    monitors_p.add_argument("--webhook-secret", default=None, help="Optional HMAC-SHA256 secret for webhook alerts")
     monitors_p.add_argument("--max-runs", type=int, default=10, help="Max monitors to execute this invocation")
     monitors_p.add_argument("--dry-run", action="store_true", help="List due monitors without executing them")
 
@@ -178,11 +179,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     replay_p.add_argument("event_id", help="AuditEvent event_id of the alert.* event to replay")
     replay_p.add_argument("--db-path", required=True, type=Path, help="Path to SQLiteAuditStore database")
-    replay_p.add_argument(
-        "--webhook-secret",
-        default=None,
-        help="HMAC-SHA256 signing secret (default: SERVICECORE_WEBHOOK_SECRET env)",
-    )
 
     backup_p = sub.add_parser("backup", help="Create a verified online SQLite backup")
     backup_p.add_argument("--db-path", required=True, type=Path, help="Path to source SQLiteAuditStore database")
@@ -337,10 +333,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 store,
                 args.org_id,
                 webhook_url=args.webhook_url,
-                webhook_secret=args.webhook_secret,
                 max_runs=args.max_runs,
             )
-        except (SSRFBlockedError, ScannerError, OSError, ValueError) as exc:
+        except (SSRFBlockedError, ScannerError, OSError, ValueError, sqlite3.Error) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
         print(
@@ -378,7 +373,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "alert-replay":
         # Deferred import to break circular dependency: servicecore.alerts imports run_audit from servicecore.cli.
-        from servicecore.alerts import RegressionAlertPayload, dispatch_webhook_alert
+        from servicecore.alerts import (
+            RegressionAlertPayload,
+            _monitor_secret_env_name,
+            dispatch_webhook_alert,
+        )
 
         try:
             store = SQLiteAuditStore(args.db_path)
@@ -392,11 +391,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             detail = json.loads(event.detail)
             alert_payload = RegressionAlertPayload.model_validate(detail["payload"])
             webhook_url = str(detail["webhook_url"])
-            secret = (
-                args.webhook_secret
-                if args.webhook_secret is not None
-                else os.environ.get("SERVICECORE_WEBHOOK_SECRET")
-            ) or None
+            secret_ref = detail.get("webhook_secret_ref")
+            if isinstance(secret_ref, str) and secret_ref:
+                secret = os.environ.get(
+                    _monitor_secret_env_name(event.org_id, secret_ref)
+                ) or None
+            else:
+                secret = os.environ.get("SERVICECORE_WEBHOOK_SECRET") or None
             delivered = dispatch_webhook_alert(
                 webhook_url,
                 alert_payload,
@@ -421,7 +422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     created_at_utc=datetime.now(UTC),
                 )
             )
-        except (OSError, ValueError, KeyError, SSRFBlockedError) as exc:
+        except (OSError, ValueError, KeyError, SSRFBlockedError, sqlite3.Error, httpx.HTTPError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
         print(

@@ -643,6 +643,7 @@ def create_app(
         request: Request,
         tenant: CurrentTenant,
     ) -> MonitorSchedule:
+        _enforce_rate_limit(request, tenant.org_id)
         try:
             validate_public_url(body.target_url)
         except (SSRFBlockedError, ScannerError) as exc:

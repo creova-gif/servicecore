@@ -18,29 +18,15 @@ Deferred work surfaced by reviews. Each entry records its decision ID and why it
 - **Context:** `dispatch_webhook_alert` gains `alert.failed`/`alert.delivered` audit events in Wave 19; this adds a third event kind through the same path.
 - **Effort:** human M / CC S–M. **Depends on:** Wave 19 E1/E2 (per-monitor webhook config + dispatch contract).
 
-## T3 — `alert-replay` should resolve the monitor's `webhook_secret_ref` (P3, pre-landing review 2026-12-01)
-- **What:** `servicecore alert-replay` signs replays with `--webhook-secret`/`SERVICECORE_WEBHOOK_SECRET` only; events originally dispatched under `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` are re-signed with the wrong key (receiver rejects) or misattributed in the recorded `alert.delivered` event.
-- **Why:** Replay is an operator tool; a wrong-key replay fails loudly at the receiver rather than silently, so impact is forensic confusion, not delivery fraud.
-- **Pros:** replay produces a signature the receiver accepts; recorded `signed`/`delivered` fields stay truthful.
-- **Cons:** needs a monitor lookup (event → audit → monitor) or storing the resolved env name in the original event detail.
-- **Context:** `src/servicecore/cli.py` alert-replay handler; `_resolve_webhook_secret` in `src/servicecore/alerts.py`.
-- **Effort:** human S / CC S.
+## T3 — ~~`alert-replay` should resolve the monitor's `webhook_secret_ref`~~ DONE (2026-12-01)
+- **Resolved:** `alert.*` event detail now records `webhook_secret_ref`, and `alert-replay` resolves `SERVICECORE_WEBHOOK_SECRET_<ORGHEX>_<REF>` (falling back to `SERVICECORE_WEBHOOK_SECRET`). The `--webhook-secret` argv flag was also removed from both `alert-replay` and `monitors-run-due` — secrets are env-only, never on the command line (process list / shell history exposure).
 
-## T4 — Duplicate `monitor_runs` row on mid-flight store failure (P3, pre-landing review 2026-12-01)
-- **What:** `execute_monitor_run` persists a placeholder `failed` row up-front; if a later store call (`save`/`save_monitor`/`_record_alert_event`) throws, the isolation belt writes a second failed `MonitorRunRecord` — two rows for one logical run, double-counted failure metrics.
-- **Why:** Edge case (requires a store failure mid-run); run history can show phantom failures and mask a delivered alert.
-- **Pros:** single row per logical run; accurate `servicecore_monitor_runs_total`.
-- **Cons:** needs run-id propagation or upsert-by-run-id semantics.
-- **Context:** `src/servicecore/alerts.py` `execute_monitor_run` (~L270 placeholder, ~L466 belt).
-- **Effort:** human S / CC S.
+## T4 — ~~Duplicate `monitor_runs` row on mid-flight store failure~~ DONE (2026-12-01)
+- **Resolved:** post-scan work in `execute_monitor_run` now runs inside a second try/except that routes every failure through `_record_run_failure` — the same run row is updated to `failed`, `last_run_at_utc` advances, and `monitor.run_failed` is recorded. The isolation belt only fires for bugs inside the executor itself.
 
-## T7 — Post-run exceptions can escape the failure path (P3, adversarial review 2026-12-01)
-- **What:** In `execute_monitor_run`, exceptions raised after `run_audit` returns (bundle `save`, `diff_bundles`, monitor merge, alert dispatch bookkeeping) are not caught by the audit try/except — they propagate to the `run_due_monitors` isolation belt, which writes a *second* failed `monitor_runs` row for a run whose audit bundle was already persisted, and a delivered alert may lack its `alert.delivered`/`alert.failed` event.
-- **Why:** Edge case, but produces phantom failure rows and forensic gaps; overlaps T4 (duplicate run rows).
-- **Pros:** wrap the post-scan section so post-run failures update the existing run row instead of adding a new one.
-- **Cons:** needs care not to mask real errors.
-- **Context:** `src/servicecore/alerts.py` `execute_monitor_run` (~L296-420); belt at `run_due_monitors` (~L484).
-- **Effort:** human S / CC S.
+## T7 — ~~Post-run exceptions can escape the failure path~~ DONE (2026-12-01)
+- **Resolved:** same fix as T4 — the post-`run_audit` section is wrapped so bundle save, diff, monitor merge, and alert bookkeeping failures all update the existing run row instead of escaping to the belt. Additionally `run_due_monitors` gained `time_budget_seconds` (default 240s) so a sweep stops *starting* new monitors before the Cloud Run request deadline; remaining work is reported via `truncated`/`remaining_due`.
+- **Residual:** an in-flight monitor cannot be preempted — a single monitor whose scan+alert exceeds the platform timeout can still lose its row update (the belt now records a failed row, but `last_run_at_utc` stays stale → retried next sweep, which is the desired recovery). True run fencing remains T1.
 
 ## T8 — `monitor_runs` has no retention bound (P3, adversarial review 2026-12-01)
 - **What:** `monitor_runs` grows unboundedly — failed rows are never tombstoned, `count_monitor_runs` scans per dashboard scrape, and there is no prune path analogous to `prune_audits`.
@@ -53,5 +39,6 @@ Deferred work surfaced by reviews. Each entry records its decision ID and why it
 ## T9 — Minor hardening notes from adversarial review (P4, 2026-12-01)
 - **What:** Consolidated low-severity items: (a) `monitor:{id}` synthetic `audit_id` events (`monitor.run_failed`, `alert.*`) are unreachable via `GET /audits/{id}/events`; (b) `servicecore audit-prune --older-than` huge durations raise uncaught `OverflowError`; (c) Workbench monitor run-history cache never refreshes on expand/run-due; (d) `InMemoryAuditStore` vs `SQLiteAuditStore` list ordering/pagination semantics drift; (e) scheduler `run-due` sweeps share the tenant API rate-limit bucket — a busy org can 429 its own scheduler; (f) webhook SSRF DNS-rebinding TOCTOU persists (validated hostname can re-resolve to a private IP at connect time) — wider blast radius now that stored monitor webhooks fire on cadence.
 - **Why:** Each is low-impact; (f) is the only security-relevant one and is inherent to hostname-based SSRF checks without IP pinning.
-- **What (additional, adversarial re-review 2026-12-01):** (g) `_persist_monitor_run_state` get+save is still non-atomic — a PATCH landing between fetch and save is reverted (needs store CAS/version or wider lock; related to T1 run fencing); (h) `DELETE /audits` cascade-deletes `audit_events`, destroying the compliance/alert-replay trail — decide whether events should outlive bundles; (i) `DELETE /audits` baseline check pages an `updated_at_utc`-ordered list — concurrent monitor writes can shift rows mid-pagination (TOCTOU, self-heals next run); (j) `mark_monitor_runs_pruned` sets the `pruned` column but not `run_json`, and `save_monitor_run` upsert can resurrect `pruned=0` from a stale record; (k) `_verify_stripe_signature` has no timestamp tolerance — captured webhook payloads replay indefinitely where event dedup is absent; (l) `list_due_monitors`/`list_monitors_for_org` pagination races concurrent `save_monitor` writes (bounded: a monitor runs one cadence late); (m) failed runs consume the cadence slot via `last_run_at_utc` — no `last_attempt` vs `last_success` distinction for silence alerting.
+- **What (additional, adversarial re-review 2026-12-01):** (g) `_persist_monitor_run_state` get+save is still non-atomic — a PATCH landing between fetch and save is reverted (needs store CAS/version or wider lock; related to T1 run fencing); (h) `DELETE /audits` cascade-deletes `audit_events`, destroying the compliance/alert-replay trail — decide whether events should outlive bundles; (i) `DELETE /audits` baseline check pages an `updated_at_utc`-ordered list — concurrent monitor writes can shift rows mid-pagination (TOCTOU, self-heals next run); (j) ~~`save_monitor_run` upsert can resurrect `pruned=0`~~ DONE (2026-12-01 — `pruned` is now sticky in both the SQLite upsert and the in-memory store); (k) `_verify_stripe_signature` has no timestamp tolerance — captured webhook payloads replay indefinitely where event dedup is absent; (l) `list_due_monitors`/`list_monitors_for_org` pagination races concurrent `save_monitor` writes (bounded: a monitor runs one cadence late); (m) failed runs consume the cadence slot via `last_run_at_utc` — no `last_attempt` vs `last_success` distinction for silence alerting.
+- **What (resolved 2026-12-01, adversarial pass-2 fix batch):** webhook dispatch now streams via `client.stream` (no buffered response bodies) with `trust_env=False` on the managed client; `validate_public_url` rejects URLs containing userinfo credentials; `POST /monitors` is rate-limited; CLI handlers catch `sqlite3.Error`/`httpx.HTTPError`; secrets no longer accepted on argv (see T3).
 - **Effort:** human S each / CC XS–S.

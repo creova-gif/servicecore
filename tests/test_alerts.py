@@ -1144,3 +1144,50 @@ def test_execute_monitor_run_failure_preserves_concurrent_monitor_patch() -> Non
     assert persisted.enabled is False
     assert persisted.webhook_url == "https://93.184.216.34/hook"
     assert persisted.last_run_at_utc is not None
+
+
+def test_post_scan_failure_updates_same_run_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A post-scan exception must fail the SAME run row and advance cadence.
+
+    Regression: previously the exception escaped to the run_due_monitors
+    isolation belt, which minted a SECOND failed run row with a new run_id and
+    never updated last_run_at_utc — a deterministic poison-monitor retry loop.
+    """
+    store = InMemoryAuditStore()
+    t0 = datetime(2026, 2, 8, 0, 0, tzinfo=UTC)
+    monitor = MonitorSchedule(
+        monitor_id="mon-postscan",
+        org_id="org-a",
+        target_url="https://example.com/postscan",
+        cadence_hours=24,
+        last_run_at_utc=None,
+        enabled=True,
+    )
+    store.save_monitor(monitor)
+
+    def _boom_save(bundle: AuditBundle) -> None:
+        raise RuntimeError("post-scan store failure")
+
+    monkeypatch.setattr(store, "save", _boom_save)
+
+    report = run_due_monitors(
+        store,
+        "org-a",
+        scanner=_SequenceScanner([[]]),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+        now=t0,
+    )
+
+    assert len(report.results) == 1
+    result = report.results[0]
+    assert result.error is not None
+    assert "post-scan store failure" in result.error
+    persisted_runs = store.list_monitor_runs("org-a", "mon-postscan")
+    assert len(persisted_runs) == 1
+    assert persisted_runs[0].run_outcome == "failed"
+    assert persisted_runs[0].run_id == result.run_record.run_id
+    persisted_monitor = store.get_monitor("org-a", "mon-postscan")
+    assert persisted_monitor is not None
+    assert persisted_monitor.last_run_at_utc == t0

@@ -117,7 +117,7 @@ SERVICECORE_WEBHOOK_SECRET="$SERVICECORE_WEBHOOK_SECRET" \
 ```
 
 - `--webhook-url` is optional; when provided, it is validated against SSRF (`validate_public_url`) and receives `monitor.regression` alerts when `new_regressions` are detected. Per-monitor `webhook_url`/`webhook_secret_ref` stored on the schedule are used when no override is passed.
-- `--webhook-secret` can be passed explicitly or read from `SERVICECORE_WEBHOOK_SECRET`.
+- Webhook signing secrets are read from `SERVICECORE_WEBHOOK_SECRET` (or per-monitor `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` env vars) — never pass secrets on the command line, where they leak into shell history and the process list.
 - `--dry-run` lists due monitors without executing them; `--max-runs` bounds executions per invocation (default `10`).
 - Output is a single JSON summary line: `{"monitors_run": <int>, "truncated": <bool>, "remaining_due": <int>, "audit_ids": [...], "failed": [{"monitor_id", "error"}], "regressions_detected": <int>}`. `truncated=true` means more monitors were due than `--max-runs` allowed — re-invoke to drain the backlog.
 
@@ -173,7 +173,7 @@ SERVICECORE_WEBHOOK_SECRET=... \
 .venv/bin/servicecore alert-replay evt-abc123 --db-path /data/servicecore.sqlite
 ```
 
-The signing secret comes from `--webhook-secret` or `SERVICECORE_WEBHOOK_SECRET`. Missing events, non-`alert.*` events, and pruned payloads exit non-zero with an explicit error.
+The signing secret comes from `SERVICECORE_WEBHOOK_SECRET` (or the per-monitor `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` env var when the monitor had a `webhook_secret_ref`). Missing events, non-`alert.*` events, and pruned payloads exit non-zero with an explicit error.
 
 ---
 

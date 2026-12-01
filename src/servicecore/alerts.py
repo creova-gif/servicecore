@@ -166,10 +166,11 @@ def dispatch_webhook_alert(
             body_bytes, secret, timestamp=ts
         )
     if client is not None:
-        response = client.post(validated_url, content=body_bytes, headers=headers)
-        return bool(response.is_success)
-    with httpx.Client(timeout=10.0) as managed_client:
-        response = managed_client.post(validated_url, content=body_bytes, headers=headers)
+        with client.stream("POST", validated_url, content=body_bytes, headers=headers) as response:
+            return bool(response.is_success)
+    with httpx.Client(timeout=10.0, trust_env=False) as managed_client, managed_client.stream(
+        "POST", validated_url, content=body_bytes, headers=headers
+    ) as response:
         return bool(response.is_success)
 
 
@@ -282,6 +283,40 @@ def _persist_monitor_run_state(
     return merged
 
 
+def _record_run_failure(
+    store: AuditStore,
+    monitor: MonitorSchedule,
+    run_record: MonitorRunRecord,
+    *,
+    now: datetime,
+    error: str,
+) -> MonitorSchedule:
+    """Mark the run failed, advance cadence, persist the row + failure event.
+
+    Returns the freshest stored monitor (or the pre-run snapshot when the
+    monitor was deleted mid-run) so callers can build a result without
+    resurrecting stale config.
+    """
+    run_record.run_outcome = "failed"
+    run_record.error_detail = error[:500]
+    updated_monitor = _persist_monitor_run_state(
+        store, monitor, {"last_run_at_utc": now}
+    ) or monitor
+    store.save_monitor_run(run_record)
+    store.record_event(
+        AuditEvent(
+            event_id=f"evt-{uuid.uuid4().hex[:12]}",
+            org_id=monitor.org_id,
+            audit_id=f"monitor:{monitor.monitor_id}",
+            actor_sub="system:monitor-scheduler",
+            action="monitor.run_failed",
+            detail=json.dumps({"error": error[:500], "run_id": run_record.run_id}, sort_keys=True),
+            created_at_utc=now,
+        )
+    )
+    return updated_monitor
+
+
 def execute_monitor_run(
     store: AuditStore,
     monitor: MonitorSchedule,
@@ -322,21 +357,8 @@ def execute_monitor_run(
             max_pdfs=monitor.max_pdfs,
         )
     except Exception as exc:
-        run_record.error_detail = str(exc)[:500]
-        updated_monitor = _persist_monitor_run_state(
-            store, monitor, {"last_run_at_utc": current_now}
-        ) or monitor
-        store.save_monitor_run(run_record)
-        store.record_event(
-            AuditEvent(
-                event_id=f"evt-{uuid.uuid4().hex[:12]}",
-                org_id=monitor.org_id,
-                audit_id=f"monitor:{monitor.monitor_id}",
-                actor_sub="system:monitor-scheduler",
-                action="monitor.run_failed",
-                detail=json.dumps({"error": str(exc)[:500], "run_id": run_record.run_id}, sort_keys=True),
-                created_at_utc=current_now,
-            )
+        updated_monitor = _record_run_failure(
+            store, monitor, run_record, now=current_now, error=str(exc)
         )
         if propagate_errors:
             raise
@@ -346,81 +368,104 @@ def execute_monitor_run(
             error=str(exc),
         )
 
-    scoped_bundle = bundle.model_copy(update={"org_id": monitor.org_id})
-    store.save(scoped_bundle)
+    try:
+        scoped_bundle = bundle.model_copy(update={"org_id": monitor.org_id})
+        store.save(scoped_bundle)
 
-    diff: DiffReport | None = None
-    if monitor.baseline_audit_id is not None:
-        baseline = store.get(monitor.org_id, monitor.baseline_audit_id)
-        if baseline is not None:
-            diff = diff_bundles(baseline, scoped_bundle)
+        diff: DiffReport | None = None
+        if monitor.baseline_audit_id is not None:
+            baseline = store.get(monitor.org_id, monitor.baseline_audit_id)
+            if baseline is not None:
+                diff = diff_bundles(baseline, scoped_bundle)
 
-    updated_monitor = _persist_monitor_run_state(
-        store,
-        monitor,
-        {
-            "baseline_audit_id": scoped_bundle.audit_id,
-            "last_run_at_utc": current_now,
-        },
-    ) or monitor
-
-    run_record.run_outcome = "success"
-    run_record.audit_id = scoped_bundle.audit_id
-
-    effective_webhook_url = webhook_url or updated_monitor.webhook_url
-    if effective_webhook_url is not None and diff is not None and diff.new_regressions:
-        alert = build_regression_alert(
-            updated_monitor,
-            diff,
-            scoped_bundle,
-            now=current_now,
+        persisted_monitor = _persist_monitor_run_state(
+            store,
+            monitor,
+            {
+                "baseline_audit_id": scoped_bundle.audit_id,
+                "last_run_at_utc": current_now,
+            },
         )
-        secret, unresolvable_ref = _resolve_webhook_secret(updated_monitor, webhook_secret)
-        event_detail: dict[str, object] = {
-            "payload": alert.model_dump(mode="json"),
-            "webhook_url": effective_webhook_url,
-            "signed": bool(secret),
-        }
-        if unresolvable_ref:
-            run_record.alert_outcome = "failed"
-            event_detail["reason"] = (
-                f"webhook_secret_ref '{updated_monitor.webhook_secret_ref}' is not resolvable; "
-                "alert not sent (fail-closed)"
+        monitor_deleted = persisted_monitor is None
+        updated_monitor = persisted_monitor or monitor
+
+        run_record.run_outcome = "success"
+        run_record.audit_id = scoped_bundle.audit_id
+
+        effective_webhook_url = webhook_url or updated_monitor.webhook_url
+        if (
+            not monitor_deleted
+            and updated_monitor.enabled
+            and effective_webhook_url is not None
+            and diff is not None
+            and diff.new_regressions
+        ):
+            alert = build_regression_alert(
+                updated_monitor,
+                diff,
+                scoped_bundle,
+                now=current_now,
             )
-            event_detail["attempts"] = 0
-            _record_alert_event(
-                store,
-                monitor.org_id,
-                scoped_bundle.audit_id,
-                "alert.failed",
-                event_detail,
-            )
-        else:
-            delivered, attempts_made = _dispatch_alert_with_retry(
-                effective_webhook_url,
-                alert,
-                signing_secret=secret,
-                client=client,
-                delays=alert_retry_delays,
-            )
-            if delivered:
-                run_record.alert_outcome = (
-                    "delivered_unsigned" if not secret else "delivered"
+            secret, unresolvable_ref = _resolve_webhook_secret(updated_monitor, webhook_secret)
+            event_detail: dict[str, object] = {
+                "payload": alert.model_dump(mode="json"),
+                "webhook_url": effective_webhook_url,
+                "signed": bool(secret),
+            }
+            if updated_monitor.webhook_secret_ref is not None:
+                event_detail["webhook_secret_ref"] = updated_monitor.webhook_secret_ref
+            if unresolvable_ref:
+                run_record.alert_outcome = "failed"
+                event_detail["reason"] = (
+                    f"webhook_secret_ref '{updated_monitor.webhook_secret_ref}' is not resolvable; "
+                    "alert not sent (fail-closed)"
+                )
+                event_detail["attempts"] = 0
+                _record_alert_event(
+                    store,
+                    monitor.org_id,
+                    scoped_bundle.audit_id,
+                    "alert.failed",
+                    event_detail,
                 )
             else:
-                run_record.alert_outcome = "failed"
-            event_detail["attempts"] = attempts_made
-            if not delivered:
-                event_detail["reason"] = "dispatch failed after retries"
-            _record_alert_event(
-                store,
-                monitor.org_id,
-                scoped_bundle.audit_id,
-                "alert.delivered" if delivered else "alert.failed",
-                event_detail,
-            )
+                delivered, attempts_made = _dispatch_alert_with_retry(
+                    effective_webhook_url,
+                    alert,
+                    signing_secret=secret,
+                    client=client,
+                    delays=alert_retry_delays,
+                )
+                if delivered:
+                    run_record.alert_outcome = (
+                        "delivered_unsigned" if not secret else "delivered"
+                    )
+                else:
+                    run_record.alert_outcome = "failed"
+                event_detail["attempts"] = attempts_made
+                if not delivered:
+                    event_detail["reason"] = "dispatch failed after retries"
+                _record_alert_event(
+                    store,
+                    monitor.org_id,
+                    scoped_bundle.audit_id,
+                    "alert.delivered" if delivered else "alert.failed",
+                    event_detail,
+                )
 
-    store.save_monitor_run(run_record)
+        store.save_monitor_run(run_record)
+    except Exception as exc:
+        updated_monitor = _record_run_failure(
+            store, monitor, run_record, now=current_now, error=str(exc)
+        )
+        if propagate_errors:
+            raise
+        return MonitorRunResult(
+            monitor=updated_monitor,
+            run_record=run_record,
+            error=str(exc),
+        )
+
     return MonitorRunResult(
         monitor=updated_monitor,
         audit=scoped_bundle,
@@ -474,21 +519,27 @@ def run_due_monitors(
     webhook_secret: str | None = None,
     client: httpx.Client | None = None,
     max_runs: int = 10,
+    time_budget_seconds: float = 240.0,
 ) -> DueMonitorsResult:
-    """Execute due monitors with per-monitor isolation and a per-invocation bound.
+    """Execute due monitors with per-monitor isolation and per-invocation bounds.
 
-    ``max_runs`` bounds work per invocation (Cloud Run's request deadline);
-    overflow is reported via ``truncated``/``remaining_due``. Each monitor is
-    isolated — one failure records a failed run row and does not abort the sweep.
+    ``max_runs`` bounds work per invocation (Cloud Run's request deadline) and
+    ``time_budget_seconds`` stops *starting* new monitors once the budget is
+    exhausted — an in-flight monitor cannot be preempted, so the budget leaves
+    headroom under the platform timeout. Overflow is reported via
+    ``truncated``/``remaining_due``. Each monitor is isolated — one failure
+    records a failed run row and does not abort the sweep.
     """
     if webhook_url is not None:
         validate_public_url(webhook_url)
 
     current_now = _ensure_utc(now) if now is not None else datetime.now(UTC)
     due = list_due_monitors(store, org_id, now=current_now)
-    remaining_due = max(0, len(due) - max_runs)
+    deadline = time.monotonic() + max(0.0, time_budget_seconds)
     results: list[MonitorRunResult] = []
     for monitor in due[:max_runs]:
+        if time.monotonic() >= deadline:
+            break
         try:
             results.append(
                 execute_monitor_run(
@@ -516,6 +567,7 @@ def run_due_monitors(
                 MonitorRunResult(monitor=monitor, run_record=run_record, error=str(exc))
             )
 
+    remaining_due = max(0, len(due) - len(results))
     return DueMonitorsResult(
         results=results,
         truncated=remaining_due > 0,

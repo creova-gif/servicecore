@@ -455,10 +455,13 @@ def _seed_alert_event(store: SQLiteAuditStore, *, webhook_url: str = "https://ho
     return "evt-alert-1"
 
 
-def test_cli_alert_replay_dispatches_recorded_payload(tmp_path: Path, capsys: object) -> None:
+def test_cli_alert_replay_dispatches_recorded_payload(
+    tmp_path: Path, capsys: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db_path = tmp_path / "replay.db"
     store = SQLiteAuditStore(db_path)
     event_id = _seed_alert_event(store)
+    monkeypatch.setenv("SERVICECORE_WEBHOOK_SECRET", "replay-secret")
 
     with patch("servicecore.alerts.dispatch_webhook_alert", return_value=True) as mock_dispatch:
         rc = main(
@@ -467,8 +470,6 @@ def test_cli_alert_replay_dispatches_recorded_payload(tmp_path: Path, capsys: ob
                 event_id,
                 "--db-path",
                 str(db_path),
-                "--webhook-secret",
-                "replay-secret",
             ]
         )
 

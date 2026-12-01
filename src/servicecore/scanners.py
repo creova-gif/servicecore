@@ -132,6 +132,9 @@ def validate_public_url(url: str) -> str:
     if not hostname:
         raise SSRFBlockedError("URL is missing a hostname")
 
+    if parsed.username is not None or parsed.password is not None:
+        raise SSRFBlockedError("URL must not contain userinfo credentials")
+
     normalized_host = hostname.rstrip(".").lower()
     if normalized_host in _BLOCKED_HOSTNAMES or normalized_host.endswith(".localhost"):
         raise SSRFBlockedError(f"Blocked internal hostname: {hostname}")

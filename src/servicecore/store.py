@@ -164,6 +164,9 @@ class InMemoryAuditStore:
 
     def save_monitor_run(self, record: MonitorRunRecord) -> None:
         with self._lock:
+            existing = self._monitor_runs.get((record.org_id, record.run_id))
+            if existing is not None and existing.pruned and not record.pruned:
+                record = record.model_copy(update={"pruned": True})
             self._monitor_runs[(record.org_id, record.run_id)] = record
 
     def list_monitor_runs(
@@ -534,7 +537,7 @@ class SQLiteAuditStore:
                             run_at_utc = excluded.run_at_utc,
                             run_outcome = excluded.run_outcome,
                             alert_outcome = excluded.alert_outcome,
-                            pruned = excluded.pruned,
+                            pruned = monitor_runs.pruned OR excluded.pruned,
                             run_json = excluded.run_json
                         """,
                         (
