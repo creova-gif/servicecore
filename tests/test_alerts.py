@@ -1187,6 +1187,7 @@ def test_post_scan_failure_updates_same_run_row(
     persisted_runs = store.list_monitor_runs("org-a", "mon-postscan")
     assert len(persisted_runs) == 1
     assert persisted_runs[0].run_outcome == "failed"
+    assert result.run_record is not None
     assert persisted_runs[0].run_id == result.run_record.run_id
     persisted_monitor = store.get_monitor("org-a", "mon-postscan")
     assert persisted_monitor is not None
