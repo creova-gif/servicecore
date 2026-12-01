@@ -15,6 +15,7 @@ import {
   fetchAuditDiff,
   fetchAuditEvents,
   fetchAudits,
+  fetchMonitorRuns,
   fetchMonitors,
   patchFindingReview,
   publishAuditToGitHub,
@@ -35,6 +36,7 @@ import type {
   DiffReport,
   FindingEvidence,
   FindingReview,
+  MonitorRunRecord,
   MonitorSchedule,
   PublishedIssue,
   RemediationPatch,
@@ -142,12 +144,23 @@ export function WorkbenchLayout({
   const [monitorTargetUrl, setMonitorTargetUrl] = useState("");
   const [monitorCadenceHours, setMonitorCadenceHours] = useState(24);
   const [monitorCrawl, setMonitorCrawl] = useState(false);
+  const [monitorWebhookUrl, setMonitorWebhookUrl] = useState("");
+  const [monitorWebhookSecretRef, setMonitorWebhookSecretRef] = useState("");
   const [isCreatingMonitor, setIsCreatingMonitor] = useState(false);
   const [runningMonitorId, setRunningMonitorId] = useState<string | null>(null);
   const [updatingMonitorId, setUpdatingMonitorId] = useState<string | null>(null);
   const [deletingMonitorId, setDeletingMonitorId] = useState<string | null>(null);
   const [dueWebhookUrl, setDueWebhookUrl] = useState("");
   const [isRunningDueMonitors, setIsRunningDueMonitors] = useState(false);
+  const [monitorRuns, setMonitorRuns] = useState<
+    Record<string, MonitorRunRecord[]>
+  >({});
+  const [expandedRunsMonitorId, setExpandedRunsMonitorId] = useState<
+    string | null
+  >(null);
+  const [loadingRunsMonitorId, setLoadingRunsMonitorId] = useState<
+    string | null
+  >(null);
 
   const [reviews, setReviews] = useState<FindingReview[]>(() =>
     buildInitialReviews(initialBundle),
@@ -942,9 +955,13 @@ export function WorkbenchLayout({
       setIsCreatingMonitor(true);
       setApiError(null);
       try {
+        const webhookUrl = monitorWebhookUrl.trim();
+        const webhookSecretRef = monitorWebhookSecretRef.trim();
         const created = await createMonitor(targetUrl, authToken, {
           cadenceHours: monitorCadenceHours,
           crawl: monitorCrawl,
+          webhookUrl: webhookUrl || undefined,
+          webhookSecretRef: webhookSecretRef || undefined,
         });
         setMonitors((prev) => [
           created,
@@ -953,6 +970,8 @@ export function WorkbenchLayout({
         setMonitorTargetUrl("");
         setMonitorCadenceHours(24);
         setMonitorCrawl(false);
+        setMonitorWebhookUrl("");
+        setMonitorWebhookSecretRef("");
         setAnnouncement(`Created recurring monitor for ${created.target_url}.`);
       } catch (err: unknown) {
         const message =
@@ -967,6 +986,8 @@ export function WorkbenchLayout({
       monitorTargetUrl,
       monitorCadenceHours,
       monitorCrawl,
+      monitorWebhookUrl,
+      monitorWebhookSecretRef,
       authToken,
       isCreatingMonitor,
     ],
@@ -987,17 +1008,34 @@ export function WorkbenchLayout({
             item.monitor_id === result.monitor.monitor_id ? result.monitor : item,
           ),
         );
-        setServerAudits((prev) => [
-          result.audit,
-          ...prev.filter((item) => item.audit_id !== result.audit.audit_id),
-        ]);
-        loadBundle(result.audit, true);
+        if (result.run_record) {
+          const runRecord = result.run_record;
+          setMonitorRuns((prev) => ({
+            ...prev,
+            [result.monitor.monitor_id]: [
+              runRecord,
+              ...(prev[result.monitor.monitor_id] ?? []).filter(
+                (r) => r.run_id !== runRecord.run_id,
+              ),
+            ],
+          }));
+        }
+        if (result.audit) {
+          const audit = result.audit;
+          setServerAudits((prev) => [
+            audit,
+            ...prev.filter((item) => item.audit_id !== audit.audit_id),
+          ]);
+          loadBundle(audit, true);
+        }
         if (result.diff) {
           setDiffReport(result.diff);
           setBaselineAuditId(result.diff.baseline_audit_id);
         }
         setAnnouncement(
-          `Monitor run complete for ${result.monitor.target_url}: loaded ${result.audit.audit_id}.`,
+          result.audit
+            ? `Monitor run complete for ${result.monitor.target_url}: loaded ${result.audit.audit_id}.`
+            : `Monitor run finished for ${result.monitor.target_url}${result.error ? `: ${result.error}` : ""}.`,
         );
       } catch (err: unknown) {
         const message =
@@ -1072,6 +1110,47 @@ export function WorkbenchLayout({
     [authToken, deletingMonitorId, updatingMonitorId],
   );
 
+  const handleToggleMonitorRuns = useCallback(
+    async (monitor: MonitorSchedule) => {
+      if (!authToken || loadingRunsMonitorId) {
+        return;
+      }
+      if (expandedRunsMonitorId === monitor.monitor_id) {
+        setExpandedRunsMonitorId(null);
+        return;
+      }
+      setExpandedRunsMonitorId(monitor.monitor_id);
+      if (monitorRuns[monitor.monitor_id]) {
+        return;
+      }
+      setLoadingRunsMonitorId(monitor.monitor_id);
+      setApiError(null);
+      try {
+        const runs = await fetchMonitorRuns(monitor.monitor_id, authToken, {
+          limit: 20,
+        });
+        setMonitorRuns((prev) => ({
+          ...prev,
+          [monitor.monitor_id]: runs,
+        }));
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : "Failed to load monitor runs.";
+        setApiError(`Monitor runs failed: ${message}`);
+        setAnnouncement(`Monitor runs failed: ${message}`);
+        setExpandedRunsMonitorId(null);
+      } finally {
+        setLoadingRunsMonitorId(null);
+      }
+    },
+    [
+      authToken,
+      loadingRunsMonitorId,
+      expandedRunsMonitorId,
+      monitorRuns,
+    ],
+  );
+
   const handleRunDueMonitors = useCallback(async () => {
     if (!authToken || isRunningDueMonitors || runningMonitorId) {
       return;
@@ -1081,25 +1160,33 @@ export function WorkbenchLayout({
     setAnnouncement("Running due monitors.");
     try {
       const webhookUrl = dueWebhookUrl.trim() || undefined;
-      const results = await runDueMonitors(authToken, { webhookUrl });
+      const dueReport = await runDueMonitors(authToken, { webhookUrl });
+      const results = dueReport.results;
       const [refreshedMonitors, refreshedAudits] = await Promise.all([
         fetchMonitors(authToken),
         fetchAudits(authToken),
       ]);
       setMonitors(refreshedMonitors);
       setServerAudits(refreshedAudits);
-      if (results.length > 0) {
-        const latest = results[results.length - 1];
-        loadBundle(latest.audit, true);
-        if (latest.diff) {
-          setDiffReport(latest.diff);
-          setBaselineAuditId(latest.diff.baseline_audit_id);
-        }
+      const latestWithAudit = [...results]
+        .reverse()
+        .find((r) => r.audit !== null);
+      if (latestWithAudit?.audit && latestWithAudit.diff) {
+        loadBundle(latestWithAudit.audit, true);
+        setDiffReport(latestWithAudit.diff);
+        setBaselineAuditId(latestWithAudit.diff.baseline_audit_id);
+      } else if (latestWithAudit?.audit) {
+        loadBundle(latestWithAudit.audit, true);
       }
+      const backlogNote = dueReport.truncated
+        ? ` (${dueReport.remaining_due} still due)`
+        : "";
       setAnnouncement(
-        results.length === 1
-          ? "Ran 1 due monitor."
-          : `Ran ${results.length} due monitors.`,
+        results.length === 0
+          ? "No monitors were due."
+          : results.length === 1
+            ? `Ran 1 due monitor${backlogNote}.`
+            : `Ran ${results.length} due monitors${backlogNote}.`,
       );
     } catch (err: unknown) {
       const message =
@@ -1500,6 +1587,10 @@ export function WorkbenchLayout({
               onMonitorCadenceHoursChange={setMonitorCadenceHours}
               monitorCrawl={monitorCrawl}
               onMonitorCrawlChange={setMonitorCrawl}
+              monitorWebhookUrl={monitorWebhookUrl}
+              onMonitorWebhookUrlChange={setMonitorWebhookUrl}
+              monitorWebhookSecretRef={monitorWebhookSecretRef}
+              onMonitorWebhookSecretRefChange={setMonitorWebhookSecretRef}
               isCreatingMonitor={isCreatingMonitor}
               onCreateMonitor={handleCreateMonitor}
               dueWebhookUrl={dueWebhookUrl}
@@ -1517,6 +1608,12 @@ export function WorkbenchLayout({
               }}
               onDeleteMonitor={(m) => {
                 void handleDeleteMonitor(m);
+              }}
+              monitorRuns={monitorRuns}
+              expandedRunsMonitorId={expandedRunsMonitorId}
+              loadingRunsMonitorId={loadingRunsMonitorId}
+              onToggleMonitorRuns={(m) => {
+                void handleToggleMonitorRuns(m);
               }}
               onClose={() => setMonitorsOpen(false)}
             />

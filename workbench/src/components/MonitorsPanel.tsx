@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import type { MonitorSchedule } from "@/types/audit";
+import type { MonitorRunRecord, MonitorSchedule } from "@/types/audit";
 
 export interface MonitorsPanelProps {
   monitors: MonitorSchedule[];
@@ -11,6 +11,10 @@ export interface MonitorsPanelProps {
   onMonitorCadenceHoursChange: (value: number) => void;
   monitorCrawl: boolean;
   onMonitorCrawlChange: (checked: boolean) => void;
+  monitorWebhookUrl: string;
+  onMonitorWebhookUrlChange: (value: string) => void;
+  monitorWebhookSecretRef: string;
+  onMonitorWebhookSecretRefChange: (value: string) => void;
   isCreatingMonitor: boolean;
   onCreateMonitor: (event: React.FormEvent<HTMLFormElement>) => void;
   dueWebhookUrl: string;
@@ -19,11 +23,44 @@ export interface MonitorsPanelProps {
   runningMonitorId: string | null;
   updatingMonitorId: string | null;
   deletingMonitorId: string | null;
+  monitorRuns: Record<string, MonitorRunRecord[]>;
+  expandedRunsMonitorId: string | null;
+  loadingRunsMonitorId: string | null;
   onRunDueMonitors: () => void;
   onRunMonitor: (monitor: MonitorSchedule) => void;
   onToggleMonitor: (monitor: MonitorSchedule) => void;
   onDeleteMonitor: (monitor: MonitorSchedule) => void;
+  onToggleMonitorRuns: (monitor: MonitorSchedule) => void;
   onClose: () => void;
+}
+
+function formatNextRun(m: MonitorSchedule, now: number): string {
+  if (!m.enabled) {
+    return "Paused";
+  }
+  if (!m.last_run_at_utc) {
+    return "Due now";
+  }
+  const last = Date.parse(m.last_run_at_utc);
+  if (Number.isNaN(last)) {
+    return "Unknown";
+  }
+  const nextAt = last + m.cadence_hours * 3600_000;
+  const remainingMs = nextAt - now;
+  if (remainingMs <= 0) {
+    return "Due now";
+  }
+  const hours = Math.floor(remainingMs / 3600_000);
+  const minutes = Math.floor((remainingMs % 3600_000) / 60_000);
+  return hours > 0 ? `Next ~${hours}h ${minutes}m` : `Next ~${minutes}m`;
+}
+
+function formatRunTimestamp(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) {
+    return iso;
+  }
+  return new Date(parsed).toISOString().replace("T", " ").slice(0, 19) + "Z";
 }
 
 /**
@@ -38,6 +75,10 @@ export function MonitorsPanel({
   onMonitorCadenceHoursChange,
   monitorCrawl,
   onMonitorCrawlChange,
+  monitorWebhookUrl,
+  onMonitorWebhookUrlChange,
+  monitorWebhookSecretRef,
+  onMonitorWebhookSecretRefChange,
   isCreatingMonitor,
   onCreateMonitor,
   dueWebhookUrl,
@@ -46,15 +87,20 @@ export function MonitorsPanel({
   runningMonitorId,
   updatingMonitorId,
   deletingMonitorId,
+  monitorRuns,
+  expandedRunsMonitorId,
+  loadingRunsMonitorId,
   onRunDueMonitors,
   onRunMonitor,
   onToggleMonitor,
   onDeleteMonitor,
+  onToggleMonitorRuns,
   onClose,
 }: MonitorsPanelProps) {
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(
     null,
   );
+  const now = Date.now();
 
   return (
     <div id="workbench-monitors-panel" className="px-4 lg:px-6 pt-4">
@@ -124,6 +170,31 @@ export function MonitorsPanel({
             />
             Crawl
           </label>
+          <label htmlFor="monitor-webhook-url" className="sr-only">
+            Alert webhook URL
+          </label>
+          <input
+            id="monitor-webhook-url"
+            type="url"
+            value={monitorWebhookUrl}
+            onChange={(e) => onMonitorWebhookUrlChange(e.target.value)}
+            placeholder="Alert webhook (optional)"
+            disabled={isCreatingMonitor}
+            className="min-h-[44px] lg:min-h-[32px] flex-1 min-w-[180px] rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+          />
+          <label htmlFor="monitor-webhook-secret-ref" className="sr-only">
+            Webhook secret reference
+          </label>
+          <input
+            id="monitor-webhook-secret-ref"
+            type="text"
+            value={monitorWebhookSecretRef}
+            onChange={(e) => onMonitorWebhookSecretRefChange(e.target.value)}
+            placeholder="Secret ref (e.g. ACME_INCIDENTS)"
+            disabled={isCreatingMonitor}
+            pattern="[A-Z0-9_]+"
+            className="min-h-[44px] lg:min-h-[32px] w-44 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+          />
           <button
             type="submit"
             disabled={isCreatingMonitor || !monitorTargetUrl.trim()}
@@ -200,11 +271,17 @@ export function MonitorsPanel({
                           Paused
                         </span>
                       ) : null}
+                      {m.webhook_url ? (
+                        <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]">
+                          Alerts{m.webhook_secret_ref ? " (signed)" : ""}
+                        </span>
+                      ) : null}
                     </div>
                     <p className="font-mono text-[11px] text-[var(--ink-muted)]">
                       {m.last_run_at_utc
                         ? `Last run: ${m.last_run_at_utc}`
                         : "Never run"}
+                      {` · ${formatNextRun(m, now)}`}
                       {m.baseline_audit_id
                         ? ` · Baseline: ${m.baseline_audit_id}`
                         : ""}
@@ -266,7 +343,68 @@ export function MonitorsPanel({
                     >
                       {isRunning ? "Running..." : "Run Now"}
                     </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onToggleMonitorRuns(m)}
+                      aria-expanded={expandedRunsMonitorId === m.monitor_id}
+                      className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+                    >
+                      {loadingRunsMonitorId === m.monitor_id
+                        ? "Loading..."
+                        : expandedRunsMonitorId === m.monitor_id
+                          ? "Hide History"
+                          : "History"}
+                    </button>
                   </div>
+                  {expandedRunsMonitorId === m.monitor_id ? (
+                    <div className="w-full border-t border-[var(--border-hairline)] pt-2">
+                      {(monitorRuns[m.monitor_id] ?? []).length === 0 ? (
+                        <p className="font-mono text-[11px] text-[var(--ink-muted)]">
+                          No recorded runs yet.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {(monitorRuns[m.monitor_id] ?? []).map((run) => (
+                            <li
+                              key={run.run_id}
+                              className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--ink-muted)]"
+                            >
+                              <span className="tabular-nums">
+                                {formatRunTimestamp(run.run_at_utc)}
+                              </span>
+                              <span
+                                className={
+                                  run.run_outcome === "failed"
+                                    ? "rounded border border-[var(--accent-critical)] px-1.5 py-0.5 text-[var(--accent-critical)]"
+                                    : "rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5"
+                                }
+                              >
+                                {run.run_outcome}
+                              </span>
+                              {run.alert_outcome !== "none" ? (
+                                <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5">
+                                  alert: {run.alert_outcome}
+                                </span>
+                              ) : null}
+                              {run.pruned ? (
+                                <span className="italic">audit pruned</span>
+                              ) : run.audit_id ? (
+                                <span className="tabular-nums">
+                                  audit: {run.audit_id}
+                                </span>
+                              ) : null}
+                              {run.error_detail ? (
+                                <span className="truncate text-[var(--accent-critical)]">
+                                  {run.error_detail}
+                                </span>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ) : null}
                 </li>
               );
             })}
