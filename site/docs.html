@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ServiceCore Docs — Quickstart</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Serif:wght@500&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="page">
+
+  <div class="frame">
+    <div class="masthead">
+      <span class="brand">ServiceCore <span style="color: var(--color-ink-muted); font-size: 13px;">Docs</span></span>
+      <span class="spacer"></span>
+      <span class="chip">Search ⌘K</span>
+    </div>
+
+    <div class="docs">
+      <nav class="docs-nav" aria-label="Documentation">
+        <span class="group">GETTING STARTED</span>
+        <a href="docs.html" class="active">Quickstart</a>
+        <a href="#">Web scans</a>
+        <a href="#">PDF audits</a>
+        <a href="#">Review workbench</a>
+        <span class="group">REFERENCE</span>
+        <a href="#">API</a>
+        <a href="#">Exports &amp; digests</a>
+        <a href="#">Threat model</a>
+      </nav>
+
+      <article class="docs-body">
+        <span class="mono-muted">Getting started / Quickstart</span>
+        <h1>Run your first audit in five minutes</h1>
+        <div class="codeblock"><span class="w">$</span> servicecore scan https://example.org \<br>&nbsp;&nbsp;--depth 3 --cap 50 --evidence dom+shot</div>
+        <p style="color: var(--color-ink-soft); font-size: 12px; line-height: 1.7; margin: 0;">
+          Every finding lands in the review queue with its evidence. Nothing is exported until a named reviewer signs off.
+        </p>
+        <div class="note">
+          <strong>Note:</strong> a clean scan does not equal WCAG conformance — see <em>Scope &amp; limitations</em>.
+        </div>
+      </article>
+    </div>
+  </div>
+
+  <p class="mono-muted" style="margin-top: 24px;"><a href="index.html">← Back to ServiceCore</a></p>
+</div>
+</body>
+</html>
