@@ -1,0 +1,14 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-t'
+      - '${_IMAGE}'
+      - '--build-arg'
+      - 'NEXT_PUBLIC_SERVICECORE_API_URL=${_API_URL}'
+      - '.'
+images:
+  - '${_IMAGE}'
+substitutions:
+  _IMAGE: us-west1-docker.pkg.dev/servicecore-prod-2026/servicecore/servicecore-workbench:latest
+  _API_URL: https://servicecore-api-889251251816.us-west1.run.app

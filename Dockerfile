@@ -12,6 +12,11 @@ COPY src ./src
 COPY evals ./evals
 RUN pip install --no-cache-dir .
 
+# Playwright browser binaries + system deps for live-URL accessibility scans.
+# Must run as root before the USER switch; --with-deps installs the apt packages
+# chromium needs on python:3.12-slim.
+RUN playwright install --with-deps chromium
+
 RUN addgroup --system servicecore && adduser --system --ingroup servicecore servicecore
 
 EXPOSE 8080
