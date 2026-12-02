@@ -133,6 +133,8 @@ export interface MonitorRunRecord {
   alert_outcome: MonitorAlertOutcome;
   pruned: boolean;
   error_detail: string | null;
+  new_regressions_count: number | null;
+  fixed_count: number | null;
 }
 
 export interface MonitorRunResult {

@@ -161,6 +161,9 @@ export function WorkbenchLayout({
   const [loadingRunsMonitorId, setLoadingRunsMonitorId] = useState<
     string | null
   >(null);
+  const [latestMonitorRuns, setLatestMonitorRuns] = useState<
+    Record<string, MonitorRunRecord>
+  >({});
 
   const [reviews, setReviews] = useState<FindingReview[]>(() =>
     buildInitialReviews(initialBundle),
@@ -190,6 +193,38 @@ export function WorkbenchLayout({
   const [exportArtifacts, setExportArtifacts] = useState<ExportArtifacts | null>(null);
   const [copiedDigest, setCopiedDigest] = useState(false);
   const [copiedIssues, setCopiedIssues] = useState(false);
+
+  const refreshLatestMonitorRuns = useCallback(
+    async (token: string, list: MonitorSchedule[]) => {
+      const entries = await Promise.all(
+        list.map(async (m) => {
+          try {
+            const runs = await fetchMonitorRuns(m.monitor_id, token, {
+              limit: 1,
+            });
+            return [m.monitor_id, runs[0] ?? null] as const;
+          } catch {
+            return [m.monitor_id, undefined] as const;
+          }
+        }),
+      );
+      setLatestMonitorRuns((prev) => {
+        const next = { ...prev };
+        for (const [id, run] of entries) {
+          if (run === undefined) {
+            continue;
+          }
+          if (run === null) {
+            delete next[id];
+          } else {
+            next[id] = run;
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const rejectionInputRef = useRef<HTMLInputElement | null>(null);
@@ -300,6 +335,7 @@ export function WorkbenchLayout({
         setApiMode("live");
         setServerAudits(audits);
         setMonitors(fetchedMonitors);
+        void refreshLatestMonitorRuns(token, fetchedMonitors);
         if (audits.length > 0) {
           loadBundle(audits[0], true);
         }
@@ -314,7 +350,7 @@ export function WorkbenchLayout({
       active = false;
       controller.abort();
     };
-  }, [loadBundle]);
+  }, [loadBundle, refreshLatestMonitorRuns]);
 
   const reviewById = useMemo(
     () => new Map(reviews.map((r) => [r.finding_id, r])),
@@ -1019,6 +1055,10 @@ export function WorkbenchLayout({
               ),
             ],
           }));
+          setLatestMonitorRuns((prev) => ({
+            ...prev,
+            [result.monitor.monitor_id]: runRecord,
+          }));
         }
         if (result.audit) {
           const audit = result.audit;
@@ -1096,6 +1136,11 @@ export function WorkbenchLayout({
           setMonitors((prev) =>
             prev.filter((item) => item.monitor_id !== monitor.monitor_id),
           );
+          setLatestMonitorRuns((prev) => {
+            const next = { ...prev };
+            delete next[monitor.monitor_id];
+            return next;
+          });
           setAnnouncement(`Deleted monitor for ${monitor.target_url}.`);
         }
       } catch (err: unknown) {
@@ -1133,6 +1178,16 @@ export function WorkbenchLayout({
           ...prev,
           [monitor.monitor_id]: runs,
         }));
+        setLatestMonitorRuns((prev) => {
+          const next = { ...prev };
+          const latest = runs[0];
+          if (latest) {
+            next[monitor.monitor_id] = latest;
+          } else {
+            delete next[monitor.monitor_id];
+          }
+          return next;
+        });
       } catch (err: unknown) {
         const message =
           err instanceof Error ? err.message : "Failed to load monitor runs.";
@@ -1168,6 +1223,7 @@ export function WorkbenchLayout({
       ]);
       setMonitors(refreshedMonitors);
       setServerAudits(refreshedAudits);
+      void refreshLatestMonitorRuns(authToken, refreshedMonitors);
       const latestWithAudit = [...results]
         .reverse()
         .find((r) => r.audit !== null);
@@ -1196,7 +1252,7 @@ export function WorkbenchLayout({
     } finally {
       setIsRunningDueMonitors(false);
     }
-  }, [authToken, isRunningDueMonitors, runningMonitorId, dueWebhookUrl, loadBundle]);
+  }, [authToken, isRunningDueMonitors, runningMonitorId, dueWebhookUrl, loadBundle, refreshLatestMonitorRuns]);
 
   const handlePublishToGitHub = useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
@@ -1610,6 +1666,7 @@ export function WorkbenchLayout({
                 void handleDeleteMonitor(m);
               }}
               monitorRuns={monitorRuns}
+              latestMonitorRuns={latestMonitorRuns}
               expandedRunsMonitorId={expandedRunsMonitorId}
               loadingRunsMonitorId={loadingRunsMonitorId}
               onToggleMonitorRuns={(m) => {
