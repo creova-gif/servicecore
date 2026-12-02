@@ -72,7 +72,7 @@ export function HeaderBar({
   }, [auditId]);
 
   return (
-    <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5">
+    <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b-2 border-[var(--ink-primary)] bg-[var(--bg-surface)] px-4 py-2.5">
       <div className="flex items-center gap-3 min-w-0">
         <button
           ref={queueTriggerRef}
@@ -92,7 +92,7 @@ export function HeaderBar({
             <span
               className={`inline-block rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
                 apiMode === "live"
-                  ? "border-[var(--accent-verify)] bg-emerald-50 text-[var(--accent-verify)]"
+                  ? "border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] text-[var(--accent-verify)]"
                   : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
               }`}
             >
@@ -159,7 +159,7 @@ export function HeaderBar({
                 aria-label="Delete selected audit"
                 disabled={isDeletingAudit}
                 onClick={() => setConfirmingDeleteAudit(true)}
-                className="min-h-[44px] lg:min-h-[32px] px-2.5 py-1 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-xs font-semibold text-[var(--accent-critical)] hover:bg-red-50 disabled:opacity-40"
+                className="min-h-[44px] lg:min-h-[32px] px-2.5 py-1 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-xs font-semibold text-[var(--accent-critical)] hover:bg-[var(--accent-critical-tint)] disabled:opacity-40"
               >
                 {isDeletingAudit ? "Deleting..." : "Delete"}
               </button>
@@ -235,7 +235,7 @@ export function HeaderBar({
             aria-controls="workbench-monitors-panel"
             className={`min-h-[44px] lg:min-h-[32px] px-2.5 py-1 rounded border font-mono text-xs font-semibold transition-colors ${
               monitorsOpen
-                ? "border-[var(--accent-verify)] bg-emerald-50 text-[var(--accent-verify)]"
+                ? "border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] text-[var(--accent-verify)]"
                 : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
             }`}
           >

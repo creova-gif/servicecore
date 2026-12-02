@@ -173,7 +173,7 @@ export function DecisionCanvas({
           <div className="p-6">
             <div
               role="alert"
-              className="border border-[var(--accent-critical)] bg-red-50 rounded p-5 space-y-3"
+              className="border border-[var(--accent-critical)] bg-[var(--accent-critical-tint)] rounded p-5 space-y-3"
             >
               <div className="flex items-center justify-between gap-4">
                 <h2 className="text-base font-semibold text-[var(--accent-critical)]">
@@ -200,7 +200,7 @@ export function DecisionCanvas({
       case "empty":
         return (
           <div className="p-6">
-            <div className="border border-[var(--accent-verify)] bg-emerald-50 rounded p-6 space-y-2">
+            <div className="border border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] rounded p-6 space-y-2">
               <div className="inline-flex items-center gap-2 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-mono font-semibold text-[var(--accent-verify)]">
                 WCAG 2.2 AA / AODA CLEAN
               </div>
@@ -233,7 +233,7 @@ export function DecisionCanvas({
         return (
           <div className="p-4 lg:p-6 space-y-5">
             {viewState === "success" ? (
-              <div className="border border-[var(--accent-verify)] bg-emerald-50 rounded px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="border border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] rounded px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <span className="rounded bg-[var(--accent-verify)] px-2 py-0.5 font-mono text-xs font-semibold text-white">
                     100% SIGNED
@@ -270,7 +270,7 @@ export function DecisionCanvas({
                           type="button"
                           onClick={onDownloadSarif}
                           disabled={isDownloadingSarif}
-                          className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-emerald-100 disabled:opacity-50"
+                          className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)] disabled:opacity-50"
                         >
                           {isDownloadingSarif
                             ? "Downloading SARIF..."
@@ -280,7 +280,7 @@ export function DecisionCanvas({
                           type="button"
                           onClick={onDownloadCsv}
                           disabled={isDownloadingCsv}
-                          className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-emerald-100 disabled:opacity-50"
+                          className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)] disabled:opacity-50"
                         >
                           {isDownloadingCsv ? "Downloading CSV..." : "Download CSV"}
                         </button>
@@ -289,7 +289,7 @@ export function DecisionCanvas({
                     <button
                       type="button"
                       onClick={onDownloadBundleJson}
-                      className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-emerald-100"
+                      className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)]"
                     >
                       Download Bundle JSON
                     </button>
@@ -297,7 +297,7 @@ export function DecisionCanvas({
                       <button
                         type="button"
                         onClick={onDownloadHtmlReport}
-                        className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-emerald-100"
+                        className="min-h-[44px] lg:min-h-[32px] px-2.5 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)]"
                       >
                         Download HTML Report
                       </button>
@@ -314,7 +314,7 @@ export function DecisionCanvas({
                   </div>
                 ) : null}
                 {isLiveServerBundle ? (
-                  <div className="w-full pt-2 border-t border-emerald-200 flex flex-col gap-2">
+                  <div className="w-full pt-2 border-t border-[var(--accent-verify-line)] flex flex-col gap-2">
                     <form
                       onSubmit={onPublishToGitHub}
                       className="flex flex-wrap items-center gap-2"
@@ -354,7 +354,7 @@ export function DecisionCanvas({
                           !githubRepo.trim() ||
                           !githubToken.trim()
                         }
-                        className="min-h-[36px] lg:min-h-[32px] px-3 py-1 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-emerald-100 disabled:opacity-40"
+                        className="min-h-[36px] lg:min-h-[32px] px-3 py-1 rounded border border-[var(--accent-verify)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)] disabled:opacity-40"
                       >
                         {isPublishingGitHub ? "Publishing..." : "Publish to GitHub"}
                       </button>
@@ -447,7 +447,7 @@ export function DecisionCanvas({
                     type="button"
                     aria-keyshortcuts="r"
                     onClick={onStartReject}
-                    className="min-h-[36px] px-3 py-1.5 rounded border border-[var(--accent-critical)] text-[var(--accent-critical)] bg-[var(--bg-surface)] text-xs font-semibold hover:bg-red-50"
+                    className="min-h-[36px] px-3 py-1.5 rounded border border-[var(--accent-critical)] text-[var(--accent-critical)] bg-[var(--bg-surface)] text-xs font-semibold hover:bg-[var(--accent-critical-tint)]"
                   >
                     Reject <kbd className="ml-1 font-mono opacity-80">[r]</kbd>
                   </button>
@@ -513,15 +513,15 @@ export function DecisionCanvas({
                     Finding Evidence Receipt
                   </h3>
                   {evidenceBindingStatus === "bound" ? (
-                    <span className="rounded border border-[var(--accent-verify)] bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-verify)]">
+                    <span className="rounded border border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-verify)]">
                       Evidence Bound
                     </span>
                   ) : evidenceBindingStatus === "mismatch" ? (
-                    <span className="rounded border border-[var(--accent-critical)] bg-red-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-critical)]">
+                    <span className="rounded border border-[var(--accent-critical)] bg-[var(--accent-critical-tint)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-critical)]">
                       Blocked: rule_id mismatch
                     </span>
                   ) : (
-                    <span className="rounded border border-[var(--accent-warn)] bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-warn)]">
+                    <span className="rounded border border-[var(--accent-warn)] bg-[var(--accent-warn-tint)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-warn)]">
                       Manual Remediation
                     </span>
                   )}
@@ -636,7 +636,7 @@ export function DecisionCanvas({
                       {splitDiffLines(activePatch.before_snippet).map((line, idx) => (
                         <div
                           key={`before-${idx}`}
-                          className="flex gap-2 bg-red-50/80 px-3 py-1 text-[var(--accent-critical)] border-b border-[var(--border-hairline)]/60"
+                          className="flex gap-2 bg-[var(--accent-critical-tint)]/80 px-3 py-1 text-[var(--accent-critical)] border-b border-[var(--border-hairline)]/60"
                         >
                           <span aria-hidden="true" className="select-none font-bold">
                             -
@@ -648,7 +648,7 @@ export function DecisionCanvas({
                       {splitDiffLines(activePatch.after_snippet).map((line, idx) => (
                         <div
                           key={`after-${idx}`}
-                          className="flex gap-2 bg-emerald-50/80 px-3 py-1 text-[var(--accent-verify)] border-b border-[var(--border-hairline)]/60 last:border-b-0"
+                          className="flex gap-2 bg-[var(--accent-verify-tint)]/80 px-3 py-1 text-[var(--accent-verify)] border-b border-[var(--border-hairline)]/60 last:border-b-0"
                         >
                           <span aria-hidden="true" className="select-none font-bold">
                             +
@@ -705,10 +705,10 @@ export function DecisionCanvas({
                   <span className="font-semibold text-[var(--ink-primary)]">
                     Diff vs {diffReport.baseline_audit_id}:
                   </span>
-                  <span className="rounded border border-[var(--accent-critical)] bg-red-50 px-2 py-0.5 font-semibold text-[var(--accent-critical)]">
+                  <span className="rounded border border-[var(--accent-critical)] bg-[var(--accent-critical-tint)] px-2 py-0.5 font-semibold text-[var(--accent-critical)]">
                     +{diffReport.new_regressions.length} new regressions
                   </span>
-                  <span className="rounded border border-[var(--accent-verify)] bg-emerald-50 px-2 py-0.5 font-semibold text-[var(--accent-verify)]">
+                  <span className="rounded border border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] px-2 py-0.5 font-semibold text-[var(--accent-verify)]">
                     -{diffReport.fixed.length} fixed
                   </span>
                   <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 font-semibold text-[var(--ink-primary)]">

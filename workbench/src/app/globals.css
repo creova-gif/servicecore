@@ -1,18 +1,46 @@
 @import "tailwindcss";
 
 :root {
-  --font-ibm-plex-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-jetbrains-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --bg-canvas: #F8F9FA;
+  /* Brand: ServiceCore Brand Identity & Design System v1.0 (Paper file 01M8MW0HCDRNWT1YFNDEJ7202K) */
+  --font-ibm-plex-sans: var(--font-plex-sans), "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-ibm-plex-serif: var(--font-plex-serif), "IBM Plex Serif", Georgia, "Times New Roman", serif;
+  --font-jetbrains-mono: var(--font-plex-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Neutrals — limestone / bone / ink */
+  --bg-canvas: #F5F3EC;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F5F9;
-  --border-hairline: #E2E8F0;
-  --ink-primary: #0F172A;
-  --ink-muted: #475569;
-  --accent-verify: #047857;
-  --accent-critical: #B91C1C;
-  --accent-warn: #B45309;
-  --focus-ring: #047857;
+  --bg-subtle: #EFEDE4;
+  --border-hairline: #DEDBD0;
+  --ink-primary: #1B2830;
+  --ink-soft: #3D4F59;
+  --ink-muted: #576871;
+
+  /* Primary accent — verdigris */
+  --accent-verify: #0E6E5F;
+  --accent-verify-deep: #0A5044;
+  --accent-verify-bright: #35A68D;
+  --accent-verify-tint: #E0EDE8;
+  --accent-verify-line: #C4DCD3;
+
+  /* Semantic accents — rust / amber / slate-blue / amethyst */
+  --accent-critical: #A63D22;
+  --accent-critical-tint: #F4E2DA;
+  --accent-critical-line: #E5B9A8;
+  --accent-warn: #8A5A00;
+  --accent-warn-tint: #F2E7CC;
+  --accent-warn-line: #E4CEA0;
+  --accent-info: #2F5D7C;
+  --accent-info-tint: #DFE8EF;
+  --accent-ai: #5F4B8B;
+  --accent-ai-tint: #E7E2F0;
+
+  /* Evidence strata */
+  --strata-1: #C9C4B2;
+  --strata-2: #9FA998;
+  --strata-3: #6E7F7A;
+
+  --focus-ring: #0E6E5F;
+  --bg-overlay: rgba(27, 40, 48, 0.4);
 }
 
 @layer base {
@@ -36,7 +64,7 @@
   }
 
   ::selection {
-    background-color: rgba(5, 150, 105, 0.18);
+    background-color: var(--accent-verify-tint);
     color: var(--ink-primary);
   }
 
