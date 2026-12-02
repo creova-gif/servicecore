@@ -31,25 +31,25 @@ export function getSeverityMeta(severity: SeverityLevel): {
   switch (severity) {
     case "critical":
       return {
-        label: "CRITICAL",
+        label: "◆ CRITICAL",
         className:
-          "border-[var(--accent-critical)] text-[var(--accent-critical)] bg-red-50",
+          "border-[var(--accent-critical)] text-[var(--accent-critical)] bg-[var(--accent-critical-tint)]",
       };
     case "serious":
       return {
-        label: "SERIOUS",
+        label: "▲ SERIOUS",
         className:
-          "border-[var(--accent-warn)] text-[var(--accent-warn)] bg-amber-50",
+          "border-[var(--accent-warn)] text-[var(--accent-warn)] bg-[var(--accent-warn-tint)]",
       };
     case "moderate":
       return {
-        label: "MODERATE",
+        label: "■ MODERATE",
         className:
-          "border-[var(--border-hairline)] text-[var(--ink-primary)] bg-[var(--bg-subtle)]",
+          "border-[var(--accent-info)] text-[var(--accent-info)] bg-[var(--accent-info-tint)]",
       };
     case "minor":
       return {
-        label: "MINOR",
+        label: "◇ MINOR",
         className:
           "border-[var(--border-hairline)] text-[var(--ink-muted)] bg-[var(--bg-surface)]",
       };
@@ -67,19 +67,19 @@ export function getStatusMeta(status: ReviewStatus): {
       return {
         label: "PENDING",
         className:
-          "border-[var(--accent-warn)] text-[var(--accent-warn)] bg-amber-50",
+          "border-[var(--accent-warn)] text-[var(--accent-warn)] bg-[var(--accent-warn-tint)]",
       };
     case "APPROVED":
       return {
         label: "APPROVED",
         className:
-          "border-[var(--accent-verify)] text-[var(--accent-verify)] bg-emerald-50",
+          "border-[var(--accent-verify)] text-[var(--accent-verify)] bg-[var(--accent-verify-tint)]",
       };
     case "EDITED":
       return {
         label: "EDITED",
         className:
-          "border-[var(--accent-verify)] text-[var(--accent-verify)] bg-emerald-50",
+          "border-[var(--accent-verify)] text-[var(--accent-verify)] bg-[var(--accent-verify-tint)]",
       };
     case "REJECTED":
       return {
@@ -284,7 +284,7 @@ export function QueuePanel({
                 aria-current={isSelected ? "true" : undefined}
                 className={`w-full text-left px-4 py-3 transition-colors min-h-[44px] ${
                   isSelected
-                    ? "bg-[var(--bg-subtle)] border-l-2 border-l-[var(--accent-verify)]"
+                    ? "bg-[var(--accent-verify-tint)] border-l-2 border-l-[var(--accent-verify)]"
                     : "bg-[var(--bg-surface)] hover:bg-[var(--bg-canvas)]"
                 }`}
               >

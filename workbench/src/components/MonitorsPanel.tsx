@@ -330,7 +330,7 @@ export function MonitorsPanel({
                         type="button"
                         disabled={isBusy}
                         onClick={() => setConfirmingDeleteId(m.monitor_id)}
-                        className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--accent-critical)] hover:bg-red-50 disabled:opacity-40"
+                        className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--accent-critical)] hover:bg-[var(--accent-critical-tint)] disabled:opacity-40"
                       >
                         {isDeleting ? "Deleting..." : "Delete"}
                       </button>
@@ -339,7 +339,7 @@ export function MonitorsPanel({
                       type="button"
                       disabled={isBusy}
                       onClick={() => onRunMonitor(m)}
-                      className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-verify)] bg-emerald-50 font-mono text-[11px] font-semibold text-[var(--accent-verify)] hover:bg-emerald-100 disabled:opacity-40"
+                      className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] font-mono text-[11px] font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)] disabled:opacity-40"
                     >
                       {isRunning ? "Running..." : "Run Now"}
                     </button>

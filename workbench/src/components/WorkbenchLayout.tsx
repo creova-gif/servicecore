@@ -1522,7 +1522,7 @@ export function WorkbenchLayout({
         {drawerOpen ? (
           <div className="lg:hidden fixed inset-0 z-40 flex">
             <div
-              className="fixed inset-0 bg-slate-900/40"
+              className="fixed inset-0 bg-[var(--bg-overlay)]"
               aria-hidden="true"
               onClick={() => setDrawerOpen(false)}
             />
@@ -1563,7 +1563,7 @@ export function WorkbenchLayout({
             <div className="px-4 lg:px-6 pt-4">
               <div
                 role="alert"
-                className="flex items-center justify-between gap-3 rounded border border-[var(--accent-critical)] bg-red-50 px-4 py-2.5 text-xs text-[var(--ink-primary)]"
+                className="flex items-center justify-between gap-3 rounded border border-[var(--accent-critical)] bg-[var(--accent-critical-tint)] px-4 py-2.5 text-xs text-[var(--ink-primary)]"
               >
                 <span className="font-medium text-[var(--accent-critical)]">
                   {apiError}
@@ -1571,7 +1571,7 @@ export function WorkbenchLayout({
                 <button
                   type="button"
                   onClick={() => setApiError(null)}
-                  className="min-h-[44px] lg:min-h-[28px] px-2.5 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--accent-critical)] hover:bg-red-100"
+                  className="min-h-[44px] lg:min-h-[28px] px-2.5 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--accent-critical)] hover:bg-[var(--accent-critical-line)]"
                 >
                   Dismiss
                 </button>
@@ -1705,7 +1705,7 @@ export function WorkbenchLayout({
       {helpOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-[var(--bg-overlay)]"
             aria-hidden="true"
             onClick={() => setHelpOpen(false)}
           />
