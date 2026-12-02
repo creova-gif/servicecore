@@ -212,6 +212,8 @@ class MonitorRunRecord(BaseModel):
     alert_outcome: AlertOutcome = "none"
     pruned: bool = False
     error_detail: str | None = None
+    new_regressions_count: int | None = Field(default=None, ge=0)
+    fixed_count: int | None = Field(default=None, ge=0)
 
 
 class MonitorRunResult(BaseModel):

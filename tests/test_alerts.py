@@ -771,6 +771,8 @@ def test_execute_monitor_run_per_monitor_webhook_fail_closed_secret_ref(
 
     assert result.run_record is not None
     assert result.run_record.run_outcome == "success"
+    assert result.run_record.new_regressions_count == 1
+    assert result.run_record.fixed_count == 0
     # Configured-but-unresolvable secret ref fails closed: no unsigned send
     assert result.run_record.alert_outcome == "failed"
     assert captured == []
@@ -832,6 +834,8 @@ def test_execute_monitor_run_per_monitor_webhook_delivers(
 
     assert result.run_record is not None
     assert result.run_record.alert_outcome == "delivered"
+    assert result.run_record.new_regressions_count == 1
+    assert result.run_record.fixed_count == 0
     assert len(captured) == 1
     ts_header = captured[0].headers.get("x-servicecore-timestamp")
     assert ts_header is not None

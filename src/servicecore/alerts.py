@@ -378,6 +378,10 @@ def execute_monitor_run(
             if baseline is not None:
                 diff = diff_bundles(baseline, scoped_bundle)
 
+        if diff is not None:
+            run_record.new_regressions_count = len(diff.new_regressions)
+            run_record.fixed_count = len(diff.fixed)
+
         persisted_monitor = _persist_monitor_run_state(
             store,
             monitor,

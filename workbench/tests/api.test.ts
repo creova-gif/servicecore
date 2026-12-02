@@ -626,6 +626,8 @@ describe("monitor API client functions", () => {
         alert_outcome: "delivered",
         pruned: false,
         error_detail: null,
+        new_regressions_count: 2,
+        fixed_count: 0,
       },
       {
         run_id: "run-0",
@@ -637,6 +639,8 @@ describe("monitor API client functions", () => {
         alert_outcome: "none",
         pruned: true,
         error_detail: "scanner timeout",
+        new_regressions_count: null,
+        fixed_count: null,
       },
     ];
     const calls = mockFetch(() => Response.json(runs, { status: 200 }));

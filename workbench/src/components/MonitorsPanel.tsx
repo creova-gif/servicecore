@@ -5,6 +5,7 @@ import type { MonitorRunRecord, MonitorSchedule } from "@/types/audit";
 
 export interface MonitorsPanelProps {
   monitors: MonitorSchedule[];
+  latestMonitorRuns: Record<string, MonitorRunRecord | undefined>;
   monitorTargetUrl: string;
   onMonitorTargetUrlChange: (value: string) => void;
   monitorCadenceHours: number;
@@ -34,27 +35,6 @@ export interface MonitorsPanelProps {
   onClose: () => void;
 }
 
-function formatNextRun(m: MonitorSchedule, now: number): string {
-  if (!m.enabled) {
-    return "Paused";
-  }
-  if (!m.last_run_at_utc) {
-    return "Due now";
-  }
-  const last = Date.parse(m.last_run_at_utc);
-  if (Number.isNaN(last)) {
-    return "Unknown";
-  }
-  const nextAt = last + m.cadence_hours * 3600_000;
-  const remainingMs = nextAt - now;
-  if (remainingMs <= 0) {
-    return "Due now";
-  }
-  const hours = Math.floor(remainingMs / 3600_000);
-  const minutes = Math.floor((remainingMs % 3600_000) / 60_000);
-  return hours > 0 ? `Next ~${hours}h ${minutes}m` : `Next ~${minutes}m`;
-}
-
 function formatRunTimestamp(iso: string): string {
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) {
@@ -63,12 +43,105 @@ function formatRunTimestamp(iso: string): string {
   return new Date(parsed).toISOString().replace("T", " ").slice(0, 19) + "Z";
 }
 
+function formatNextRun(m: MonitorSchedule): string {
+  if (!m.enabled) {
+    return "paused";
+  }
+  if (!m.last_run_at_utc) {
+    return "due now";
+  }
+  const last = Date.parse(m.last_run_at_utc);
+  if (Number.isNaN(last)) {
+    return "";
+  }
+  const remainingMs = last + m.cadence_hours * 3600_000 - Date.now();
+  if (remainingMs <= 0) {
+    return "due now";
+  }
+  const hours = Math.floor(remainingMs / 3600_000);
+  const minutes = Math.floor((remainingMs % 3600_000) / 60_000);
+  if (hours >= 48) {
+    return `next ~${Math.floor(hours / 24)}d`;
+  }
+  return hours > 0 ? `next ~${hours}h` : `next ~${minutes}m`;
+}
+
+function formatSchedule(m: MonitorSchedule): string {
+  if (m.cadence_hours === 24) {
+    return "daily";
+  }
+  if (m.cadence_hours === 168) {
+    return "weekly";
+  }
+  return `every ${m.cadence_hours}h`;
+}
+
+function formatLastRun(iso: string | null): string {
+  if (!iso) {
+    return "Never";
+  }
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) {
+    return iso;
+  }
+  const d = new Date(parsed);
+  const weekday = d.toLocaleDateString("en-US", {
+    weekday: "short",
+    timeZone: "UTC",
+  });
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${weekday} ${hh}:${mm}Z`;
+}
+
+type MonitorRowState = "ok" | "regress" | "failed" | "paused" | "never";
+
+function deriveMonitorState(
+  m: MonitorSchedule,
+  run: MonitorRunRecord | undefined,
+): MonitorRowState {
+  if (!m.enabled) {
+    return "paused";
+  }
+  if (!run) {
+    return "never";
+  }
+  if (run.run_outcome === "failed") {
+    return "failed";
+  }
+  if (
+    (run.new_regressions_count ?? 0) > 0 ||
+    run.alert_outcome === "delivered" ||
+    run.alert_outcome === "delivered_unsigned"
+  ) {
+    return "regress";
+  }
+  return "ok";
+}
+
+const STATE_LABEL: Record<MonitorRowState, string> = {
+  ok: "● OK",
+  regress: "▲ REGRESS",
+  failed: "✕ FAILED",
+  paused: "❚❚ PAUSED",
+  never: "○ NEVER",
+};
+
+const STATE_CLASS: Record<MonitorRowState, string> = {
+  ok: "text-[var(--accent-verify-deep)]",
+  regress: "text-[var(--accent-critical)]",
+  failed: "text-[var(--accent-critical)]",
+  paused: "text-[var(--ink-muted)]",
+  never: "text-[var(--ink-muted)]",
+};
+
 /**
  * Recurring monitors management panel for scheduling, listing, and triggering
  * automated accessibility re-scans.
  */
 export function MonitorsPanel({
   monitors,
+  latestMonitorRuns,
   monitorTargetUrl,
   onMonitorTargetUrlChange,
   monitorCadenceHours,
@@ -100,7 +173,6 @@ export function MonitorsPanel({
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(
     null,
   );
-  const now = Date.now();
 
   return (
     <div id="workbench-monitors-panel" className="px-4 lg:px-6 pt-4">
@@ -239,176 +311,245 @@ export function MonitorsPanel({
             No recurring monitors configured yet.
           </p>
         ) : (
-          <ul className="divide-y divide-[var(--border-hairline)]">
-            {monitors.map((m) => {
-              const isRunning = runningMonitorId === m.monitor_id;
-              const isUpdating = updatingMonitorId === m.monitor_id;
-              const isDeleting = deletingMonitorId === m.monitor_id;
-              const isBusy =
-                runningMonitorId !== null ||
-                updatingMonitorId !== null ||
-                deletingMonitorId !== null;
-              return (
-                <li
-                  key={m.monitor_id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-2 text-xs"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono font-semibold text-[var(--ink-primary)] truncate">
-                        {m.target_url}
-                      </span>
-                      <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                        Every {m.cadence_hours}h
-                      </span>
-                      {m.crawl ? (
-                        <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]">
-                          Crawl
-                        </span>
-                      ) : null}
-                      {!m.enabled ? (
-                        <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                          Paused
-                        </span>
-                      ) : null}
-                      {m.webhook_url ? (
-                        <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]">
-                          Alerts{m.webhook_secret_ref ? " (signed)" : ""}
-                        </span>
-                      ) : null}
-                    </div>
-                    <p className="font-mono text-[11px] text-[var(--ink-muted)]">
-                      {m.last_run_at_utc
-                        ? `Last run: ${m.last_run_at_utc}`
-                        : "Never run"}
-                      {` · ${formatNextRun(m, now)}`}
-                      {m.baseline_audit_id
-                        ? ` · Baseline: ${m.baseline_audit_id}`
-                        : ""}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onToggleMonitor(m)}
-                      className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+          <div className="overflow-x-auto">
+            <div className="min-w-[780px]">
+              <div
+                className="flex items-center gap-3 border-b-2 border-[var(--ink-primary)] px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]"
+                role="row"
+              >
+                <span className="flex-[1.6] min-w-[180px]">Target</span>
+                <span className="flex-1 min-w-[90px]">Schedule</span>
+                <span className="flex-[1.2] min-w-[110px]">Last run</span>
+                <span className="flex-[1.2] min-w-[110px]">Delta</span>
+                <span className="flex-[0.9] min-w-[90px]">State</span>
+                <span className="flex-none min-w-[240px] text-right">
+                  Actions
+                </span>
+              </div>
+              {monitors.map((m) => {
+                const isRunning = runningMonitorId === m.monitor_id;
+                const isUpdating = updatingMonitorId === m.monitor_id;
+                const isDeleting = deletingMonitorId === m.monitor_id;
+                const isBusy =
+                  runningMonitorId !== null ||
+                  updatingMonitorId !== null ||
+                  deletingMonitorId !== null;
+                const latestRun = latestMonitorRuns[m.monitor_id];
+                const state = deriveMonitorState(m, latestRun);
+                const highlighted =
+                  state === "regress" || state === "failed";
+                return (
+                  <div key={m.monitor_id}>
+                    <div
+                      className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-xs ${
+                        highlighted
+                          ? "bg-[var(--accent-critical-tint)]"
+                          : ""
+                      }`}
                     >
-                      {isUpdating
-                        ? m.enabled
-                          ? "Pausing..."
-                          : "Resuming..."
-                        : m.enabled
-                          ? "Pause"
-                          : "Resume"}
-                    </button>
-                    {confirmingDeleteId === m.monitor_id ? (
-                      <>
+                      <div className="flex-[1.6] min-w-[180px] space-y-1">
+                        <span className="block truncate font-sans font-semibold text-[var(--ink-primary)]">
+                          {m.target_url}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {m.crawl ? (
+                            <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-primary)]">
+                              Crawl
+                            </span>
+                          ) : null}
+                          {m.webhook_url ? (
+                            <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-primary)]">
+                              Alerts
+                              {m.webhook_secret_ref ? " (signed)" : ""}
+                            </span>
+                          ) : null}
+                          {m.baseline_audit_id ? (
+                            <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                              Baseline {m.baseline_audit_id}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <span className="flex-1 min-w-[90px]">
+                        <span className="block font-mono text-[11px] text-[var(--ink-soft)]">
+                          {formatSchedule(m)}
+                        </span>
+                        <span className="block font-mono text-[10px] text-[var(--ink-muted)]">
+                          {formatNextRun(m)}
+                        </span>
+                      </span>
+                      <span
+                        className="flex-[1.2] min-w-[110px] font-mono text-[11px] text-[var(--ink-soft)]"
+                        title={m.last_run_at_utc ?? undefined}
+                      >
+                        {formatLastRun(m.last_run_at_utc)}
+                      </span>
+                      <span className="flex-[1.2] min-w-[110px] font-mono text-[11px]">
+                        {latestRun &&
+                        latestRun.new_regressions_count != null ? (
+                          latestRun.new_regressions_count > 0 ? (
+                            <span className="font-bold text-[var(--accent-critical)]">
+                              ▲ +{latestRun.new_regressions_count} NEW
+                            </span>
+                          ) : (latestRun.fixed_count ?? 0) > 0 ? (
+                            <span className="font-bold text-[var(--accent-verify-deep)]">
+                              ▼ −{latestRun.fixed_count} fixed
+                            </span>
+                          ) : (
+                            <span className="text-[var(--ink-muted)]">
+                              — unchanged
+                            </span>
+                          )
+                        ) : latestRun &&
+                          (latestRun.alert_outcome === "delivered" ||
+                            latestRun.alert_outcome ===
+                              "delivered_unsigned") ? (
+                          <span className="font-bold text-[var(--accent-critical)]">
+                            ▲ regression
+                          </span>
+                        ) : (
+                          <span className="text-[var(--ink-muted)]">—</span>
+                        )}
+                      </span>
+                      <span
+                        className={`flex-[0.9] min-w-[90px] font-mono text-[11px] font-bold ${STATE_CLASS[state]}`}
+                      >
+                        {STATE_LABEL[state]}
+                      </span>
+                      <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5 min-w-[240px]">
                         <button
                           type="button"
-                          aria-label={`Confirm delete monitor ${m.target_url}`}
                           disabled={isBusy}
-                          onClick={() => {
-                            setConfirmingDeleteId(null);
-                            onDeleteMonitor(m);
-                          }}
-                          className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-critical)] bg-[var(--accent-critical)] font-mono text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40"
-                        >
-                          Confirm
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setConfirmingDeleteId(null)}
+                          onClick={() => onToggleMonitor(m)}
                           className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
                         >
-                          Cancel
+                          {isUpdating
+                            ? m.enabled
+                              ? "Pausing..."
+                              : "Resuming..."
+                            : m.enabled
+                              ? "Pause"
+                              : "Resume"}
                         </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setConfirmingDeleteId(m.monitor_id)}
-                        className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--accent-critical)] hover:bg-[var(--accent-critical-tint)] disabled:opacity-40"
-                      >
-                        {isDeleting ? "Deleting..." : "Delete"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onRunMonitor(m)}
-                      className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] font-mono text-[11px] font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)] disabled:opacity-40"
-                    >
-                      {isRunning ? "Running..." : "Run Now"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onToggleMonitorRuns(m)}
-                      aria-expanded={expandedRunsMonitorId === m.monitor_id}
-                      className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
-                    >
-                      {loadingRunsMonitorId === m.monitor_id
-                        ? "Loading..."
-                        : expandedRunsMonitorId === m.monitor_id
-                          ? "Hide History"
-                          : "History"}
-                    </button>
-                  </div>
-                  {expandedRunsMonitorId === m.monitor_id ? (
-                    <div className="w-full border-t border-[var(--border-hairline)] pt-2">
-                      {(monitorRuns[m.monitor_id] ?? []).length === 0 ? (
-                        <p className="font-mono text-[11px] text-[var(--ink-muted)]">
-                          No recorded runs yet.
-                        </p>
-                      ) : (
-                        <ul className="space-y-1">
-                          {(monitorRuns[m.monitor_id] ?? []).map((run) => (
-                            <li
-                              key={run.run_id}
-                              className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--ink-muted)]"
+                        {confirmingDeleteId === m.monitor_id ? (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`Confirm delete monitor ${m.target_url}`}
+                              disabled={isBusy}
+                              onClick={() => {
+                                setConfirmingDeleteId(null);
+                                onDeleteMonitor(m);
+                              }}
+                              className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-critical)] bg-[var(--accent-critical)] font-mono text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40"
                             >
-                              <span className="tabular-nums">
-                                {formatRunTimestamp(run.run_at_utc)}
-                              </span>
-                              <span
-                                className={
-                                  run.run_outcome === "failed"
-                                    ? "rounded border border-[var(--accent-critical)] px-1.5 py-0.5 text-[var(--accent-critical)]"
-                                    : "rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5"
-                                }
-                              >
-                                {run.run_outcome}
-                              </span>
-                              {run.alert_outcome !== "none" ? (
-                                <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5">
-                                  alert: {run.alert_outcome}
-                                </span>
-                              ) : null}
-                              {run.pruned ? (
-                                <span className="italic">audit pruned</span>
-                              ) : run.audit_id ? (
-                                <span className="tabular-nums">
-                                  audit: {run.audit_id}
-                                </span>
-                              ) : null}
-                              {run.error_detail ? (
-                                <span className="truncate text-[var(--accent-critical)]">
-                                  {run.error_detail}
-                                </span>
-                              ) : null}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmingDeleteId(null)}
+                              className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmingDeleteId(m.monitor_id)}
+                            className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-critical)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--accent-critical)] hover:bg-[var(--accent-critical-tint)] disabled:opacity-40"
+                          >
+                            {isDeleting ? "Deleting..." : "Delete"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onRunMonitor(m)}
+                          className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] font-mono text-[11px] font-semibold text-[var(--accent-verify)] hover:bg-[var(--accent-verify-line)] disabled:opacity-40"
+                        >
+                          {isRunning ? "Running..." : "Run Now"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onToggleMonitorRuns(m)}
+                          aria-expanded={expandedRunsMonitorId === m.monitor_id}
+                          className="min-h-[44px] lg:min-h-[28px] px-3 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+                        >
+                          {loadingRunsMonitorId === m.monitor_id
+                            ? "Loading..."
+                            : expandedRunsMonitorId === m.monitor_id
+                              ? "Hide History"
+                              : "History"}
+                        </button>
+                      </div>
                     </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+                    {expandedRunsMonitorId === m.monitor_id ? (
+                      <div className="border-t border-[var(--border-hairline)] px-4 py-2">
+                        {(monitorRuns[m.monitor_id] ?? []).length === 0 ? (
+                          <p className="font-mono text-[11px] text-[var(--ink-muted)]">
+                            No recorded runs yet.
+                          </p>
+                        ) : (
+                          <ul className="space-y-1">
+                            {(monitorRuns[m.monitor_id] ?? []).map((run) => (
+                              <li
+                                key={run.run_id}
+                                className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--ink-muted)]"
+                              >
+                                <span className="tabular-nums">
+                                  {formatRunTimestamp(run.run_at_utc)}
+                                </span>
+                                <span
+                                  className={
+                                    run.run_outcome === "failed"
+                                      ? "rounded border border-[var(--accent-critical)] px-1.5 py-0.5 text-[var(--accent-critical)]"
+                                      : "rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5"
+                                  }
+                                >
+                                  {run.run_outcome}
+                                </span>
+                                {run.alert_outcome !== "none" ? (
+                                  <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5">
+                                    alert: {run.alert_outcome}
+                                  </span>
+                                ) : null}
+                                {run.new_regressions_count != null ? (
+                                  <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5">
+                                    {run.new_regressions_count > 0
+                                      ? `+${run.new_regressions_count} regressions`
+                                      : run.fixed_count != null &&
+                                          run.fixed_count > 0
+                                        ? `-${run.fixed_count} fixed`
+                                        : "no delta"}
+                                  </span>
+                                ) : null}
+                                {run.pruned ? (
+                                  <span className="italic">audit pruned</span>
+                                ) : run.audit_id ? (
+                                  <span className="tabular-nums">
+                                    audit: {run.audit_id}
+                                  </span>
+                                ) : null}
+                                {run.error_detail ? (
+                                  <span className="truncate text-[var(--accent-critical)]">
+                                    {run.error_detail}
+                                  </span>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         )}
       </section>
     </div>
