@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from servicecore.schemas import (
+    SEVERITY_GLYPHS,
     AuditBundle,
     DiffItem,
     DiffReport,
@@ -195,6 +196,8 @@ def export_github_issues(bundle: AuditBundle) -> str:
         "",
         f"Target: `{bundle.target_url}`",
         "",
+        "> **Automated detection — pending human review.** Evidence-bound; verify before acting on these issues.",
+        "",
     ]
 
     exported_count = 0
@@ -207,7 +210,7 @@ def export_github_issues(bundle: AuditBundle) -> str:
 
         blocks.extend(
             [
-                f"## [{finding.severity.upper()}] {finding.rule_id} (`{finding.finding_id}`)",
+                f"## {SEVERITY_GLYPHS[finding.severity]} [{finding.severity.upper()}] {finding.rule_id} (`{finding.finding_id}`)",
                 "",
                 f"- [ ] Remediate `{finding.target_selector}` on `{finding.target_url}`",
                 f"- **WCAG:** {html.escape(finding.wcag_criterion, quote=True)}",

@@ -1,3 +1,13 @@
+<div align="center">
+
+**ServiceCore**
+
+*Accessibility, backed by evidence.*
+
+<sub>docs · workbench preview · threat model · contributing</sub>
+
+</div>
+
 # ServiceCore: Evidence-Bound AODA/WCAG 2.2 Accessibility Audit & Remediation Workbench
 
 [![CI](https://github.com/creova-gif/servicecore/actions/workflows/ci.yml/badge.svg)](https://github.com/creova-gif/servicecore/actions/workflows/ci.yml)
