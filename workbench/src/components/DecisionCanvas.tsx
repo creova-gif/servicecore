@@ -6,6 +6,8 @@ import type {
   AuditImpactResponse,
   CrawlGraph,
   DiffReport,
+  PolicyEvaluation,
+  PolicyEvaluationStatus,
   FindingEvidence,
   FindingReview,
   PublishedIssue,
@@ -75,7 +77,17 @@ export interface DecisionCanvasProps {
   auditEvents: AuditEvent[];
   auditGraph: CrawlGraph | null;
   auditImpact: AuditImpactResponse | null;
+  policyEvaluations: PolicyEvaluation[] | null;
 }
+
+const POLICY_VERDICT_COLORS: Record<
+  PolicyEvaluationStatus,
+  { fg: string; bg: string }
+> = {
+  pass: { fg: "var(--accent-verify)", bg: "var(--accent-verify-tint)" },
+  warn: { fg: "var(--accent-warn)", bg: "var(--accent-warn-tint)" },
+  fail: { fg: "var(--accent-critical)", bg: "var(--accent-critical-tint)" },
+};
 
 function splitDiffLines(snippet: string | null): string[] {
   if (!snippet) {
@@ -146,6 +158,7 @@ export function DecisionCanvas({
   auditEvents,
   auditGraph,
   auditImpact,
+  policyEvaluations,
 }: DecisionCanvasProps) {
   const renderCanvasBody = () => {
     switch (viewState) {
@@ -825,6 +838,74 @@ export function DecisionCanvas({
                 </div>
               ) : null}
             </div>
+          </details>
+        </div>
+      ) : null}
+      {policyEvaluations && policyEvaluations.length > 0 ? (
+        <div className="px-4 lg:px-6 pb-6">
+          <details className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded">
+            <summary className="cursor-pointer select-none px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-[var(--ink-primary)] bg-[var(--bg-subtle)] hover:opacity-90">
+              Policy Verdicts ({policyEvaluations.length})
+            </summary>
+            <ul className="divide-y divide-[var(--border-hairline)] text-xs">
+              {policyEvaluations.map((evaluation) => {
+                const colors = POLICY_VERDICT_COLORS[evaluation.status];
+                return (
+                  <li key={evaluation.evaluation_id} className="px-4 py-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                      <div className="flex flex-wrap items-baseline gap-2 min-w-0">
+                        <span
+                          className="inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                          style={{
+                            color: colors.fg,
+                            backgroundColor: colors.bg,
+                            borderColor: colors.fg,
+                          }}
+                        >
+                          {evaluation.status}
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold text-[var(--ink-primary)]">
+                          {evaluation.policy_id}
+                        </span>
+                        <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                          v{evaluation.policy_version}
+                        </span>
+                      </div>
+                      <time
+                        dateTime={evaluation.evaluated_at_utc}
+                        className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0"
+                      >
+                        {evaluation.evaluated_at_utc}
+                      </time>
+                    </div>
+                    {evaluation.clause_results.length > 0 ? (
+                      <ul className="mt-1.5 space-y-0.5 pl-1">
+                        {evaluation.clause_results.map((clause, index) => (
+                          <li
+                            key={index}
+                            className="font-mono text-[11px] text-[var(--ink-soft)]"
+                          >
+                            <span className="font-semibold text-[var(--ink-primary)]">
+                              {clause.rule_id ?? "* (any rule)"}
+                            </span>
+                            {" — ≤ "}
+                            {clause.max_open_severity}
+                            {clause.required ? "" : " · informational"}
+                            {clause.matched_findings > 0
+                              ? ` · ${clause.matched_findings} matched${
+                                  clause.worst_severity
+                                    ? `, worst ${clause.worst_severity}`
+                                    : ""
+                                }`
+                              : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
           </details>
         </div>
       ) : null}

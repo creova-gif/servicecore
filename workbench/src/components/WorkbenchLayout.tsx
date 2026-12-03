@@ -25,6 +25,8 @@ import {
   fetchOpsMetrics,
   fetchPlaybookOutcomes,
   fetchPlaybooks,
+  fetchPolicies,
+  fetchAuditPolicyEvaluations,
   fetchKnowledgeRules,
   patchFindingReview,
   publishAuditToGitHub,
@@ -55,6 +57,8 @@ import type {
   OpsMetricsResponse,
   Playbook,
   PlaybookOutcome,
+  Policy,
+  PolicyEvaluation,
   PublishedIssue,
   RemediationPatch,
   RuleKnowledgeResponse,
@@ -202,6 +206,10 @@ export function WorkbenchLayout({
   const [auditImpact, setAuditImpact] = useState<AuditImpactResponse | null>(
     null,
   );
+  const [opsPolicies, setOpsPolicies] = useState<Policy[] | null>(null);
+  const [auditPolicyEvals, setAuditPolicyEvals] = useState<
+    PolicyEvaluation[] | null
+  >(null);
   const [opsLoading, setOpsLoading] = useState(false);
   const [opsError, setOpsError] = useState<string | null>(null);
 
@@ -332,6 +340,7 @@ export function WorkbenchLayout({
     setAuditEvents([]);
     setAuditGraph(null);
     setAuditImpact(null);
+    setAuditPolicyEvals(null);
   }, []);
 
   const refreshAuditEvents = useCallback(
@@ -346,14 +355,18 @@ export function WorkbenchLayout({
         // Non-fatal: audit trail fetch failures should not block triage or export.
       }
       try {
-        const [graph, impact] = await Promise.all([
+        const [graph, impact, evaluations] = await Promise.allSettled([
           fetchAuditGraph(auditId, token, signal),
           fetchAuditImpact(auditId, token, signal),
+          fetchAuditPolicyEvaluations(auditId, token, signal),
         ]);
-        setAuditGraph(graph);
-        setAuditImpact(impact);
+        setAuditGraph(graph.status === "fulfilled" ? graph.value : null);
+        setAuditImpact(impact.status === "fulfilled" ? impact.value : null);
+        setAuditPolicyEvals(
+          evaluations.status === "fulfilled" ? evaluations.value : null,
+        );
       } catch {
-        // Non-fatal: audits predating ADR-004 persistence have no graph.
+        // Non-fatal: audits predating ADR-004/003 persistence lack these.
       }
     },
     [],
@@ -420,15 +433,19 @@ export function WorkbenchLayout({
       fetchPlaybooks(authToken, controller.signal),
       fetchPlaybookOutcomes(authToken, undefined, controller.signal),
       fetchComponentRegistry(authToken, controller.signal),
+      fetchPolicies(authToken, controller.signal),
     ])
-      .then(([metrics, rules, incidents, playbooks, outcomes, components]) => {
-        setOpsMetrics(metrics);
-        setOpsRules(rules);
-        setOpsIncidents(incidents);
-        setOpsPlaybooks(playbooks);
-        setOpsOutcomes(outcomes);
-        setOpsComponents(components);
-      })
+      .then(
+        ([metrics, rules, incidents, playbooks, outcomes, components, policies]) => {
+          setOpsMetrics(metrics);
+          setOpsRules(rules);
+          setOpsIncidents(incidents);
+          setOpsPlaybooks(playbooks);
+          setOpsOutcomes(outcomes);
+          setOpsComponents(components);
+          setOpsPolicies(policies);
+        },
+      )
       .catch((err: unknown) => {
         setOpsError(
           err instanceof Error ? err.message : "Failed to load ops metrics",
@@ -1839,6 +1856,7 @@ export function WorkbenchLayout({
                 components={opsComponents}
                 playbooks={opsPlaybooks}
                 outcomes={opsOutcomes}
+                policies={opsPolicies}
                 days={opsDays}
                 onDaysChange={setOpsDays}
                 onRefresh={() => setOpsRefreshTick((tick) => tick + 1)}
@@ -1929,6 +1947,7 @@ export function WorkbenchLayout({
             auditEvents={auditEvents}
             auditGraph={auditGraph}
             auditImpact={auditImpact}
+            policyEvaluations={auditPolicyEvals}
           />
         </main>
       </div>

@@ -27,6 +27,8 @@ import {
   fetchPlaybookOutcomeStats,
   fetchPlaybookOutcomes,
   fetchPlaybooks,
+  fetchPolicies,
+  fetchAuditPolicyEvaluations,
   dismissPlaybookOutcome,
   getApiBaseUrl,
   patchFindingReview,
@@ -983,6 +985,65 @@ describe("ops intelligence API client functions", () => {
     );
     const headers = new Headers(calls[0].init?.headers);
     assert.equal(headers.get("Authorization"), "Bearer tok_cr");
+  });
+
+  it("fetchPolicies sends GET /policies with bearer token", async () => {
+    const policies = [
+      {
+        policy_id: "pol_1",
+        org_id: "org_abc",
+        name: "No criticals",
+        description: "",
+        version: 2,
+        enabled: true,
+        is_default: true,
+        rules: [
+          {
+            rule_id: null,
+            max_open_severity: "serious",
+            required: true,
+            blocks_export: false,
+          },
+        ],
+        created_at_utc: "2026-12-03T00:00:00Z",
+        updated_at_utc: "2026-12-03T00:00:00Z",
+      },
+    ];
+    const calls = mockFetch(() => Response.json(policies, { status: 200 }));
+
+    const res = await fetchPolicies("tok_pol");
+    assert.deepEqual(res, policies);
+    assert.equal(calls[0].url, "http://localhost:8000/policies");
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_pol");
+  });
+
+  it("fetchAuditPolicyEvaluations sends GET /audits/{id}/policy-evaluations", async () => {
+    const evaluations = [
+      {
+        evaluation_id: "eval_1",
+        org_id: "org_abc",
+        policy_id: "pol_1",
+        policy_version: 2,
+        audit_id: "aud/1",
+        monitor_id: null,
+        status: "fail",
+        clause_results: [],
+        evaluated_at_utc: "2026-12-03T00:00:00Z",
+      },
+    ];
+    const calls = mockFetch(() =>
+      Response.json(evaluations, { status: 200 }),
+    );
+
+    const res = await fetchAuditPolicyEvaluations("aud/1", "tok_pe");
+    assert.deepEqual(res, evaluations);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/audits/aud%2F1/policy-evaluations",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_pe");
   });
 });
 

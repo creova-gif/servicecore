@@ -370,3 +370,47 @@ export interface ComponentRegistryResponse {
   capped: boolean;
   components: ComponentRegistryEntry[];
 }
+
+export type PolicyEvaluationStatus = "pass" | "warn" | "fail";
+export type PolicyClauseStatus = "pass" | "fail";
+
+export interface PolicyRule {
+  rule_id: string | null;
+  max_open_severity: SeverityLevel;
+  required: boolean;
+  blocks_export: boolean;
+}
+
+export interface Policy {
+  policy_id: string;
+  org_id: string;
+  name: string;
+  description: string;
+  version: number;
+  enabled: boolean;
+  is_default: boolean;
+  rules: PolicyRule[];
+  created_at_utc: string;
+  updated_at_utc: string;
+}
+
+export interface PolicyClauseResult {
+  rule_id: string | null;
+  max_open_severity: SeverityLevel;
+  required: boolean;
+  matched_findings: number;
+  worst_severity: SeverityLevel | null;
+  status: PolicyClauseStatus;
+}
+
+export interface PolicyEvaluation {
+  evaluation_id: string;
+  org_id: string;
+  policy_id: string;
+  policy_version: number;
+  audit_id: string;
+  monitor_id: string | null;
+  status: PolicyEvaluationStatus;
+  clause_results: PolicyClauseResult[];
+  evaluated_at_utc: string;
+}
