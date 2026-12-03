@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import html
+import importlib.metadata
 import io
 import json
 from datetime import UTC, datetime
@@ -30,6 +31,13 @@ __all__ = [
     "sign_bundle",
     "verify_bundle",
 ]
+
+
+def _report_version() -> str:
+    try:
+        return importlib.metadata.version("servicecore")
+    except importlib.metadata.PackageNotFoundError:
+        return "0.1.0"
 
 
 def _normalize_utc(dt: datetime) -> datetime:
@@ -318,6 +326,42 @@ def render_report_html(bundle: AuditBundle, *, draft: bool = False) -> str:
 
     patchbook_html = "\n".join(patch_sections) if patch_sections else "<p>No active findings.</p>"
 
+    scanner_sources = ", ".join(sorted({f.source for f in active_findings})) or "none"
+    manual_flags = [
+        f
+        for f in active_findings
+        if patches_by_id.get(f.finding_id) is None
+        or reviews_by_id.get(f.finding_id) is None
+        or reviews_by_id[f.finding_id].status == "EDITED"
+    ]
+    if manual_flags:
+        manual_items = "".join(
+            f"<li><code>{html.escape(f.finding_id, quote=True)}</code> — "
+            f"{html.escape(f.rule_id, quote=True)}</li>"
+            for f in manual_flags
+        )
+        manual_html = (
+            '<section class="page-break">\n'
+            "<h2>Flagged for Manual Verification</h2>\n"
+            f"<ul>{manual_items}</ul>\n"
+            "</section>\n"
+        )
+    else:
+        manual_html = ""
+
+    scope_html = (
+        '<section>\n'
+        "<h2>Scope &amp; Method</h2>\n"
+        f"<p class=\"meta\"><strong>Deterministic scanners:</strong> {html.escape(scanner_sources, quote=True)}</p>\n"
+        f"<p class=\"meta\"><strong>Active findings:</strong> {len(active_findings)}</p>\n"
+        "<h2>Limitations</h2>\n"
+        "<ul>\n"
+        "<li>Automated detection covers axe-core DOM rules and PDF/UA structural checks only; it does not evaluate every WCAG criterion.</li>\n"
+        "<li>Findings require human review before remediation decisions; this report is not a compliance certification.</li>\n"
+        "</ul>\n"
+        "</section>\n"
+    )
+
     return (
         "<!DOCTYPE html>\n"
         "<html lang=\"en\">\n"
@@ -350,6 +394,7 @@ def render_report_html(bundle: AuditBundle, *, draft: bool = False) -> str:
         "pre code { background: none; padding: 0; }"
         ".patch-entry { border: 1px solid #DEDBD0; border-left: 3px solid #2F5D7C; padding: 12px 14px; margin: 12px 0; page-break-inside: avoid; }"
         ".patch-entry h3 code { font-size: 10pt; }"
+        ".report-footer { border-top: 1px solid #DEDBD0; margin-top: 24px; padding-top: 8px; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 8pt; color: #576871; }"
         "</style>\n"
         "</head>\n"
         "<body>\n"
@@ -362,6 +407,7 @@ def render_report_html(bundle: AuditBundle, *, draft: bool = False) -> str:
         f"<p class=\"meta\"><strong>Target:</strong> {html.escape(bundle.target_url, quote=True)}</p>\n"
         f"{digest_html}\n"
         "</section>\n"
+        f"{scope_html}"
         "<section class=\"page-break summary\">\n"
         "<h2>Component Summary</h2>\n"
         "<table>\n"
@@ -369,10 +415,13 @@ def render_report_html(bundle: AuditBundle, *, draft: bool = False) -> str:
         f"<tbody>{summary_rows}</tbody>\n"
         "</table>\n"
         "</section>\n"
+        f"{manual_html}"
         "<section class=\"page-break patchbook\">\n"
         "<h2>Remediation Patchbook</h2>\n"
         f"{patchbook_html}\n"
         "</section>\n"
+        f'<footer class="report-footer">ServiceCore v{html.escape(_report_version(), quote=True)} · '
+        "Automated findings — not a certification. Human review required before reliance.</footer>\n"
         "</body>\n"
         "</html>\n"
     )
