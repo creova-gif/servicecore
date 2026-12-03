@@ -208,6 +208,16 @@ def _verify_stripe_signature(raw_body: bytes, sig_header: str | None, secret: st
     if not timestamp or not v1_signatures:
         return False
 
+    # Reject stale/replayed deliveries: Stripe signs t=<unix seconds>; tolerate
+    # 5 minutes of clock skew either way (Stripe's own recommendation).
+    try:
+        timestamp_seconds = int(timestamp)
+    except ValueError:
+        return False
+    now_seconds = time.time()
+    if timestamp_seconds < now_seconds - 300 or timestamp_seconds > now_seconds + 300:
+        return False
+
     signed_payload = f"{timestamp}.".encode() + raw_body
     expected_sig = hmac.new(
         secret.encode("utf-8"),

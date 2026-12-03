@@ -22,5 +22,7 @@
 - `org_id` tenant scoping on every store read/write; cross-tenant access returns 404.
 - Fail-closed webhook secret resolution: an unresolvable `webhook_secret_ref` suppresses delivery and records `alert.failed` rather than silently sending unsigned alerts.
 - Evidence-bound synthesis: `validate_patch_binding` rejects selector/rule drift and unsafe HTML before sign-off; `sign_bundle`/`verify_bundle` gate all certified exports.
-- Retention safety: `prune_audits` deletes only unsigned, unreferenced, expired audits; signed bundles and monitor baselines are never pruned; `monitor_runs.pruned` tombstones preserve run history without retaining audit content.
+- Retention safety: `prune_audits` deletes only unsigned, unreferenced, expired audits; signed bundles and monitor baselines are never pruned; `monitor_runs.pruned` tombstones preserve run history without retaining audit content; `prune_monitor_runs` bounds run telemetry while `monitor_run_totals` keeps outcome counters monotonic.
+- Run fencing: `execute_monitor_run` holds an atomic per-monitor claim (`monitor_run_claims`, 600s TTL, token-checked release) so scheduler retries/duplicate deliveries/manual overlap cannot double-scan or double-alert.
+- **Known residual:** `validate_public_url` is hostname-based — a validated hostname can re-resolve to a private IP at connect time (DNS-rebinding TOCTOU). Deployments needing stronger egress guarantees must enforce them at the infrastructure layer (egress gateway/sidecar), since the check cannot pin IPs across the connect.
 - `gitleaks` secret scanning and SARIF upload to GitHub Code Scanning in CI.

@@ -1414,3 +1414,123 @@ def test_prometheus_monitor_counters_survive_run_prune(tmp_path: Path) -> None:
     resp = client.get("/metrics/prometheus")
     assert resp.status_code == 200
     assert 'servicecore_monitor_runs_total{outcome="success"} 2\n' in resp.text
+
+
+def test_events_endpoint_serves_synthetic_monitor_events() -> None:
+    """T9(a): monitor:{id} synthetic audit_ids have no bundle but carry
+    monitor.*/alert.* events — GET /audits/{id}/events must serve them."""
+    store = InMemoryAuditStore()
+    app = create_app(auth_secret=_AUTH_SECRET, store=store)
+    client = TestClient(app)
+    headers = {
+        "Authorization": f"Bearer {mint_auth_token(org_id='org-ev', sub='u', secret=_AUTH_SECRET)}"
+    }
+    store.record_event(
+        AuditEvent(
+            event_id="evt-mon-1",
+            org_id="org-ev",
+            audit_id="monitor:mon-1",
+            actor_sub="system:monitor-scheduler",
+            action="monitor.run_failed",
+            detail="{}",
+            created_at_utc=datetime.now(UTC),
+        )
+    )
+
+    resp = client.get("/audits/monitor:mon-1/events", headers=headers)
+    assert resp.status_code == 200
+    assert [e["event_id"] for e in resp.json()] == ["evt-mon-1"]
+
+    # No bundle AND no events -> still 404.
+    assert (
+        client.get("/audits/monitor:ghost/events", headers=headers).status_code
+        == 404
+    )
+    # Cross-tenant access stays 404.
+    other_headers = {
+        "Authorization": f"Bearer {mint_auth_token(org_id='org-other', sub='u', secret=_AUTH_SECRET)}"
+    }
+    assert (
+        client.get("/audits/monitor:mon-1/events", headers=other_headers).status_code
+        == 404
+    )
+
+
+def test_scheduler_key_uses_separate_rate_limit_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T9(e): X-Scheduler-Key callers get their own bucket — a saturated tenant
+    bucket must not 429 the org's own scheduler sweep."""
+    monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGSCHED", "sched-key-1")
+    client = _make_client(rate_limit_per_minute=1)
+    bearer = {
+        "Authorization": f"Bearer {mint_auth_token(org_id='orgsched', sub='u', secret=_AUTH_SECRET)}"
+    }
+
+    assert (
+        client.post(
+            "/audits", json={"target_url": "https://example.com"}, headers=bearer
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/audits", json={"target_url": "https://example.com"}, headers=bearer
+        ).status_code
+        == 429
+    )
+
+    resp = client.post("/monitors/run-due", headers={"X-Scheduler-Key": "sched-key-1"})
+    assert resp.status_code == 200
+
+
+def test_update_monitor_merges_without_clobbering(tmp_path: Path) -> None:
+    """T9(g): update_monitor merges run-owned fields onto the freshest row so a
+    concurrent PATCH's fields are not reverted."""
+    stores = [
+        InMemoryAuditStore(),
+        SQLiteAuditStore(tmp_path / "update_monitor.db"),
+    ]
+    for store in stores:
+        store.save_monitor(
+            MonitorSchedule(
+                monitor_id="m1",
+                org_id="o1",
+                target_url="https://example.com",
+                cadence_hours=24,
+                enabled=False,
+            )
+        )
+        merged = store.update_monitor(
+            "o1", "m1", {"last_run_at_utc": datetime.now(UTC)}
+        )
+        assert merged is not None
+        assert merged.enabled is False
+        assert merged.last_run_at_utc is not None
+        assert store.update_monitor("o1", "missing", {"enabled": True}) is None
+
+
+def test_in_memory_list_ordering_matches_sqlite(tmp_path: Path) -> None:
+    """T9(d): InMemoryAuditStore list_for_org/list_monitors_for_org must return
+    newest-updated-first like SQLiteAuditStore, not insertion order."""
+    mem = InMemoryAuditStore()
+    lite = SQLiteAuditStore(tmp_path / "ordering.db")
+    for store in (mem, lite):
+        store.save(AuditBundle(audit_id="aud-a", org_id="o1", target_url="https://a"))
+        store.save(AuditBundle(audit_id="aud-b", org_id="o1", target_url="https://b"))
+        # Re-save A so it becomes the most recently updated.
+        store.save(AuditBundle(audit_id="aud-a", org_id="o1", target_url="https://a"))
+        order = [b.audit_id for b in store.list_for_org("o1")]
+        assert order == ["aud-a", "aud-b"]
+
+        store.save_monitor(
+            MonitorSchedule(monitor_id="mon-a", org_id="o1", target_url="https://a")
+        )
+        store.save_monitor(
+            MonitorSchedule(monitor_id="mon-b", org_id="o1", target_url="https://b")
+        )
+        store.save_monitor(
+            MonitorSchedule(monitor_id="mon-a", org_id="o1", target_url="https://a")
+        )
+        morder = [m.monitor_id for m in store.list_monitors_for_org("o1")]
+        assert morder == ["mon-a", "mon-b"]

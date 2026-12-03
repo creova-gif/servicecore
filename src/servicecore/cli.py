@@ -268,7 +268,10 @@ def _parse_older_than(value: str) -> datetime:
             raise ValueError(f"Invalid --older-than duration: {value}") from exc
         if amount <= 0:
             raise ValueError("--older-than duration must be positive")
-        return datetime.now(UTC) - timedelta(seconds=amount * unit_seconds[suffix])
+        try:
+            return datetime.now(UTC) - timedelta(seconds=amount * unit_seconds[suffix])
+        except OverflowError as exc:
+            raise ValueError(f"--older-than duration is too large: {value}") from exc
     raise ValueError(f"Invalid --older-than value: {value} (use ISO-8601 or e.g. 30d/24h/90m)")
 
 
