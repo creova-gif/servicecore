@@ -109,6 +109,9 @@ export interface QueuePanelProps {
   pendingBoundCount: number;
   onBulkApproveBound: () => void;
   isBulkApproving?: boolean;
+  severityCounts?: Record<SeverityLevel, number>;
+  severityFilter?: SeverityLevel | "ALL";
+  onSeverityFilterChange?: (severity: SeverityLevel | "ALL") => void;
 }
 
 /**
@@ -132,6 +135,9 @@ export function QueuePanel({
   pendingBoundCount,
   onBulkApproveBound,
   isBulkApproving = false,
+  severityCounts,
+  severityFilter = "ALL",
+  onSeverityFilterChange,
 }: QueuePanelProps) {
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)] border-r border-[var(--border-hairline)]">
@@ -177,6 +183,87 @@ export function QueuePanel({
           />
         </div>
       </div>
+
+      {severityCounts && counts.total > 0 ? (
+        <div className="border-b border-[var(--border-hairline)] px-4 py-2">
+          <div className="mb-1 flex items-baseline justify-between gap-2">
+            <span className="font-mono text-[10px] font-bold tracking-[0.08em] text-[var(--ink-primary)]">
+              FINDINGS BY SEVERITY — {counts.total} TOTAL
+            </span>
+            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+              automated detections, not violations
+            </span>
+          </div>
+          <div
+            role="img"
+            aria-label={`Severity distribution: ${(
+              ["critical", "serious", "moderate", "minor"] as const
+            )
+              .map((sev) => `${sev} ${severityCounts[sev]}`)
+              .join(", ")}`}
+            className="flex h-2.5 w-full overflow-hidden rounded-sm border border-[var(--ink-primary)]"
+          >
+            {(
+              [
+                ["critical", "var(--accent-critical)"],
+                ["serious", "var(--accent-warn)"],
+                ["moderate", "var(--accent-info)"],
+                ["minor", "var(--ink-muted)"],
+              ] as const
+            ).map(([sev, color]) =>
+              severityCounts[sev] > 0 ? (
+                <div
+                  key={sev}
+                  style={{
+                    flexGrow: severityCounts[sev],
+                    backgroundColor: color,
+                  }}
+                />
+              ) : null,
+            )}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1 font-mono text-[10px] tabular-nums">
+            <button
+              type="button"
+              onClick={() => onSeverityFilterChange?.("ALL")}
+              className={`min-h-[44px] lg:min-h-[24px] rounded border px-1.5 py-0.5 font-semibold ${
+                severityFilter === "ALL"
+                  ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-surface)]"
+                  : "border-[var(--border-hairline)] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+              }`}
+            >
+              ALL {counts.total}
+            </button>
+            {(
+              [
+                ["critical", "◆", "var(--accent-critical)", "var(--accent-critical-tint)"],
+                ["serious", "▲", "var(--accent-warn)", "var(--accent-warn-tint)"],
+                ["moderate", "■", "var(--accent-info)", "var(--accent-info-tint)"],
+                ["minor", "◇", "var(--ink-muted)", "var(--bg-subtle)"],
+              ] as const
+            ).map(([sev, glyph, color, tint]) => {
+              const active = severityFilter === sev;
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => onSeverityFilterChange?.(sev)}
+                  aria-pressed={active}
+                  className="min-h-[44px] lg:min-h-[24px] rounded border px-1.5 py-0.5"
+                  style={{
+                    borderColor: active ? color : "var(--border-hairline)",
+                    color: active ? color : "var(--ink-muted)",
+                    backgroundColor: active ? tint : "transparent",
+                    fontWeight: active ? 700 : 400,
+                  }}
+                >
+                  {glyph} {severityCounts[sev]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {/* Filter pills */}
       <div

@@ -40,6 +40,7 @@ import type {
   MonitorSchedule,
   PublishedIssue,
   RemediationPatch,
+  SeverityLevel,
   WorkbenchViewState,
 } from "@/types/audit";
 import { DecisionCanvas } from "@/components/DecisionCanvas";
@@ -171,6 +172,7 @@ export function WorkbenchLayout({
 
   const [patches, setPatches] = useState<RemediationPatch[]>(initialBundle.patches);
   const [filter, setFilter] = useState<QueueFilter>("ALL");
+  const [severityFilter, setSeverityFilter] = useState<SeverityLevel | "ALL">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(
     initialBundle.findings[0]?.finding_id ?? null,
@@ -270,6 +272,7 @@ export function WorkbenchLayout({
     setReviews(buildInitialReviews(nextBundle));
     setPatches(nextBundle.patches);
     setFilter("ALL");
+    setSeverityFilter("ALL");
     setSearchQuery("");
     setHelpOpen(false);
     setSelectedId(nextBundle.findings[0]?.finding_id ?? null);
@@ -376,6 +379,19 @@ export function WorkbenchLayout({
 
   const counts = useMemo(() => computeQueueCounts(reviews), [reviews]);
 
+  const severityCounts = useMemo(() => {
+    const result: Record<SeverityLevel, number> = {
+      critical: 0,
+      serious: 0,
+      moderate: 0,
+      minor: 0,
+    };
+    for (const finding of bundle.findings) {
+      result[finding.severity] += 1;
+    }
+    return result;
+  }, [bundle.findings]);
+
   const viewState: WorkbenchViewState = useMemo(() => {
     if (initialState) {
       return initialState;
@@ -390,8 +406,15 @@ export function WorkbenchLayout({
   }, [initialState, bundle.findings.length, counts.pending]);
 
   const filteredFindings = useMemo(
-    () => filterFindings(bundle.findings, reviewById, filter, searchQuery),
-    [filter, searchQuery, bundle.findings, reviewById],
+    () =>
+      filterFindings(
+        bundle.findings,
+        reviewById,
+        filter,
+        searchQuery,
+        severityFilter,
+      ),
+    [filter, severityFilter, searchQuery, bundle.findings, reviewById],
   );
 
   const activeFinding: FindingEvidence | null = useMemo(() => {
@@ -1571,6 +1594,9 @@ export function WorkbenchLayout({
               void handleBulkApproveBound();
             }}
             isBulkApproving={isBulkApproving}
+            severityCounts={severityCounts}
+            severityFilter={severityFilter}
+            onSeverityFilterChange={setSeverityFilter}
           />
         </aside>
 
@@ -1608,6 +1634,9 @@ export function WorkbenchLayout({
                   void handleBulkApproveBound();
                 }}
                 isBulkApproving={isBulkApproving}
+                severityCounts={severityCounts}
+                severityFilter={severityFilter}
+                onSeverityFilterChange={setSeverityFilter}
               />
             </aside>
           </div>

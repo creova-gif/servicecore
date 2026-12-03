@@ -8,9 +8,11 @@ from pydantic import BaseModel, Field
 
 from servicecore.exporter import verify_bundle
 from servicecore.schemas import (
+    SEVERITY_GLYPHS,
     AuditBundle,
     FindingEvidence,
     RemediationPatch,
+    SeverityLevel,
     UnsignedFindingError,
 )
 
@@ -20,6 +22,10 @@ __all__ = [
 ]
 
 _REPO_PATTERN = re.compile(r"^[\w.-]+/[\w.-]+$")
+
+_SEVERITY_LABELS: dict[SeverityLevel, str] = {
+    level: f"{SEVERITY_GLYPHS[level]} {level}" for level in SEVERITY_GLYPHS
+}
 
 
 class PublishedIssue(BaseModel):
@@ -47,6 +53,8 @@ def _format_issue_body(
 ) -> str:
     lines: list[str] = [
         f"## Accessibility Finding `{finding.finding_id}`",
+        "",
+        "> **Automated detection — pending human review.** Evidence-bound; verify before acting on this issue.",
         "",
         f"- **Audit ID:** `{bundle.audit_id}`",
         f"- **Target URL:** `{finding.target_url}`",
@@ -123,7 +131,12 @@ def _post_issues(
         payload = {
             "title": title,
             "body": body,
-            "labels": ["accessibility", f"severity:{finding.severity}", finding.rule_id],
+            "labels": [
+                "a11y",
+                "evidence-bound",
+                _SEVERITY_LABELS.get(finding.severity, finding.severity),
+                finding.rule_id,
+            ],
         }
         resp = client.post(endpoint, json=payload, headers=headers)
         resp.raise_for_status()

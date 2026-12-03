@@ -4,6 +4,7 @@ import type {
   FindingEvidence,
   FindingReview,
   RemediationPatch,
+  SeverityLevel,
 } from "@/types/audit";
 
 function assertNever(value: never): never {
@@ -68,10 +69,14 @@ export function filterFindings(
   reviewMap: Map<string, FindingReview>,
   filter: QueueFilter,
   searchQuery: string,
+  severityFilter: SeverityLevel | "ALL" = "ALL",
 ): FindingEvidence[] {
   const normalizedQuery = searchQuery.trim().toLowerCase();
   return findings.filter((f) => {
     if (filter !== "ALL" && reviewMap.get(f.finding_id)?.status !== filter) {
+      return false;
+    }
+    if (severityFilter !== "ALL" && f.severity !== severityFilter) {
       return false;
     }
     if (!normalizedQuery) {

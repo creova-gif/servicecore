@@ -24,6 +24,7 @@ from servicecore.exporter import (
 from servicecore.sarif import export_sarif
 from servicecore.scanners import PdfUaInspector, ScannerBackend, WebAxeScanner
 from servicecore.schemas import (
+    SEVERITY_GLYPHS,
     AuditBundle,
     AuditEvent,
     AuditTelemetry,
@@ -55,6 +56,47 @@ def _select_scanner(
 
 def _estimate_llm_cost(input_tokens: int, output_tokens: int) -> float:
     return round((input_tokens * 3.0 + output_tokens * 15.0) / 1_000_000.0, 6)
+
+
+_SEVERITY_TAGS = {"critical": "CRIT", "serious": "SER", "moderate": "MOD", "minor": "MIN"}
+_SEVERITY_ANSI = {
+    "critical": "38;5;166",
+    "serious": "38;5;136",
+    "moderate": "38;5;25",
+    "minor": "38;5;59",
+}
+_VERDIGRIS_ANSI = "38;5;30"
+_ANSI_RESET = "\x1b[0m"
+
+
+def _color_enabled() -> bool:
+    return (
+        sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+        and os.environ.get("TERM", "") != "dumb"
+    )
+
+
+def _paint(code: str, text: str) -> str:
+    if not _color_enabled():
+        return text
+    return f"\x1b[{code}m{text}{_ANSI_RESET}"
+
+
+def _print_scan_summary(bundle: AuditBundle) -> None:
+    color = _color_enabled()
+    tokens: list[str] = []
+    for level, glyph in SEVERITY_GLYPHS.items():
+        count = sum(1 for f in bundle.findings if f.severity == level)
+        if color:
+            tokens.append(f"\x1b[{_SEVERITY_ANSI[level]}m{glyph} {count}{_ANSI_RESET}")
+        else:
+            tokens.append(f"[{_SEVERITY_TAGS[level]}] {count}")
+    digest = bundle.evidence_digest or ""
+    short = f"{digest[:6]}…{digest[-4:]}" if len(digest) > 12 else (digest or "unsigned")
+    status = "recorded" if bundle.evidence_digest else "pending sign-off"
+    print("  ".join(tokens), file=sys.stderr)
+    print(_paint(_VERDIGRIS_ANSI, f"digest {short} {status}"), file=sys.stderr)
 
 
 def run_audit(
@@ -257,6 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     }
                 )
             )
+        _print_scan_summary(bundle)
         return 0
 
     if args.command == "verify":

@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 __all__ = [
+    "SEVERITY_GLYPHS",
     "AlertOutcome",
     "AuditBundle",
     "AuditEvent",
@@ -37,6 +38,12 @@ __all__ = [
 
 ScannerSource = Literal["axe-core", "pypdf"]
 SeverityLevel = Literal["critical", "serious", "moderate", "minor"]
+SEVERITY_GLYPHS: dict[SeverityLevel, str] = {
+    "critical": "◆",
+    "serious": "▲",
+    "moderate": "■",
+    "minor": "◇",
+}
 PatchKind = Literal["html_diff", "pdf_tag_action"]
 ReviewStatus = Literal["PENDING", "APPROVED", "REJECTED", "EDITED"]
 DiffStatus = Literal["NEW_REGRESSION", "FIXED", "PERSISTENT"]
