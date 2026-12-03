@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from statistics import median
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -76,6 +76,7 @@ from servicecore.schemas import (
     MonitorSchedule,
     Playbook,
     PlaybookOutcome,
+    PlaybookOutcomeStatus,
     RunOutcome,
     ScannerError,
     SeverityLevel,
@@ -1344,6 +1345,29 @@ def create_app(
             )
         return DeleteResponse(deleted=True)
 
+    @app.get("/playbook-outcomes", response_model=list[PlaybookOutcome])
+    def list_playbook_outcomes_all_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        playbook_id: str | None = Query(default=None),
+        monitor_id: str | None = Query(default=None),
+        outcome_status: Annotated[
+            PlaybookOutcomeStatus | None, Query(alias="status")
+        ] = None,
+        limit: int = Query(default=200, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[PlaybookOutcome]:
+        """Org-scoped playbook outcome list with optional filters."""
+        active_store: AuditStore = request.app.state.store
+        return active_store.list_playbook_outcomes(
+            tenant.org_id,
+            playbook_id=playbook_id,
+            monitor_id=monitor_id,
+            statuses=(outcome_status,) if outcome_status is not None else None,
+            limit=limit,
+            offset=offset,
+        )
+
     @app.get("/playbooks/{playbook_id}/outcomes", response_model=PlaybookOutcomeListResponse)
     def list_playbook_outcomes_endpoint(
         playbook_id: str,
@@ -1380,6 +1404,32 @@ def create_app(
             stats=PlaybookOutcomeStats(by_status=by_status, holds_rate=holds_rate),
             outcomes=page,
         )
+
+    @app.post(
+        "/playbook-outcomes/{outcome_id}/dismiss",
+        response_model=PlaybookOutcome,
+    )
+    def dismiss_playbook_outcome_endpoint(
+        outcome_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> PlaybookOutcome:
+        """Mark an open playbook outcome as dismissed (terminal, user-set)."""
+        active_store: AuditStore = request.app.state.store
+        outcome = active_store.get_playbook_outcome(tenant.org_id, outcome_id)
+        if outcome is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Outcome not found"
+            )
+        if outcome.status in ("recurred", "dismissed"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Outcome already terminal ({outcome.status})",
+            )
+        outcome.status = "dismissed"
+        outcome.resolved_at_utc = datetime.now(UTC)
+        active_store.save_playbook_outcome(outcome)
+        return outcome
 
     @app.post(
         "/audits/{audit_id}/findings/{finding_id}/playbook",

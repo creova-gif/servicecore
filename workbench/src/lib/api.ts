@@ -9,6 +9,9 @@ import type {
   MonitorRunResult,
   MonitorSchedule,
   OpsMetricsResponse,
+  Playbook,
+  PlaybookOutcome,
+  PlaybookOutcomeListResponse,
   PublishGitHubResponse,
   ReviewStatus,
   RuleKnowledgeResponse,
@@ -577,6 +580,76 @@ export async function fetchIncidents(
       method: "GET",
       token,
       signal,
+    },
+  );
+}
+
+/**
+ * Fetch the effective playbook set (org rows + unshadowed builtins).
+ */
+export async function fetchPlaybooks(
+  token: string,
+  signal?: AbortSignal,
+): Promise<Playbook[]> {
+  return requestJson<Playbook[]>("/playbooks", {
+    method: "GET",
+    token,
+    signal,
+  });
+}
+
+/**
+ * Fetch org-scoped playbook outcomes, optionally filtered.
+ */
+export async function fetchPlaybookOutcomes(
+  token: string,
+  filters?: { playbookId?: string; status?: string },
+  signal?: AbortSignal,
+): Promise<PlaybookOutcome[]> {
+  const params = new URLSearchParams({ limit: "500" });
+  if (filters?.playbookId) {
+    params.set("playbook_id", filters.playbookId);
+  }
+  if (filters?.status) {
+    params.set("status", filters.status);
+  }
+  return requestJson<PlaybookOutcome[]>(`/playbook-outcomes?${params.toString()}`, {
+    method: "GET",
+    token,
+    signal,
+  });
+}
+
+/**
+ * Fetch per-playbook outcome stats and history.
+ */
+export async function fetchPlaybookOutcomeStats(
+  playbookId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<PlaybookOutcomeListResponse> {
+  return requestJson<PlaybookOutcomeListResponse>(
+    `/playbooks/${encodeURIComponent(playbookId)}/outcomes`,
+    {
+      method: "GET",
+      token,
+      signal,
+    },
+  );
+}
+
+/**
+ * Mark an open playbook outcome as dismissed (terminal).
+ */
+export async function dismissPlaybookOutcome(
+  outcomeId: string,
+  token: string,
+): Promise<PlaybookOutcome> {
+  return requestJson<PlaybookOutcome>(
+    `/playbook-outcomes/${encodeURIComponent(outcomeId)}/dismiss`,
+    {
+      method: "POST",
+      token,
     },
   );
 }

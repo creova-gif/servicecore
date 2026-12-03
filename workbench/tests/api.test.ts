@@ -21,6 +21,10 @@ import {
   fetchMonitorRuns,
   fetchMonitors,
   fetchOpsMetrics,
+  fetchPlaybookOutcomeStats,
+  fetchPlaybookOutcomes,
+  fetchPlaybooks,
+  dismissPlaybookOutcome,
   getApiBaseUrl,
   patchFindingReview,
   publishAuditToGitHub,
@@ -899,5 +903,82 @@ describe("ops intelligence API client functions", () => {
     );
     const headers = new Headers(calls[0].init?.headers);
     assert.equal(headers.get("Authorization"), "Bearer tok_i");
+  });
+});
+
+describe("playbook API client functions", () => {
+  it("fetchPlaybooks sends GET /playbooks with bearer token", async () => {
+    const playbooks = [
+      {
+        playbook_id: "pb_builtin_image-alt",
+        org_id: "org_abc",
+        rule_id: "image-alt",
+        title: "Image alt text",
+        summary: "Add alt attributes.",
+        steps: ["Locate img", "Add alt"],
+        patch_kind_hint: null,
+        wcag_criterion: "WCAG 2.1 SC 1.1.1",
+        aoda_section: "AODA IASR s.14(4)",
+        source: "builtin",
+        version: 1,
+        enabled: true,
+        created_at_utc: "2026-12-03T00:00:00Z",
+        updated_at_utc: "2026-12-03T00:00:00Z",
+      },
+    ];
+    const calls = mockFetch(() => Response.json(playbooks, { status: 200 }));
+
+    const res = await fetchPlaybooks("tok_pb");
+    assert.deepEqual(res, playbooks);
+    assert.equal(calls[0].url, "http://localhost:8000/playbooks");
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_pb");
+  });
+
+  it("fetchPlaybookOutcomes sends filters as query params", async () => {
+    const outcomes: unknown[] = [];
+    const calls = mockFetch(() => Response.json(outcomes, { status: 200 }));
+
+    await fetchPlaybookOutcomes("tok_po", {
+      playbookId: "pb_1",
+      status: "applied",
+    });
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/playbook-outcomes?limit=500&playbook_id=pb_1&status=applied",
+    );
+  });
+
+  it("fetchPlaybookOutcomeStats sends GET /playbooks/{id}/outcomes", async () => {
+    const stats = {
+      playbook_id: "pb_1",
+      org_id: "org_abc",
+      total: 0,
+      stats: { by_status: {}, holds_rate: null },
+      outcomes: [],
+    };
+    const calls = mockFetch(() => Response.json(stats, { status: 200 }));
+
+    const res = await fetchPlaybookOutcomeStats("pb_1", "tok_ps");
+    assert.deepEqual(res, stats);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/playbooks/pb_1/outcomes",
+    );
+  });
+
+  it("dismissPlaybookOutcome sends POST /playbook-outcomes/{id}/dismiss", async () => {
+    const outcome = { outcome_id: "out_1", status: "dismissed" };
+    const calls = mockFetch(() => Response.json(outcome, { status: 200 }));
+
+    const res = await dismissPlaybookOutcome("out_1", "tok_pd");
+    assert.deepEqual(res, outcome);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/playbook-outcomes/out_1/dismiss",
+    );
+    assert.equal(calls[0].init?.method, "POST");
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_pd");
   });
 });

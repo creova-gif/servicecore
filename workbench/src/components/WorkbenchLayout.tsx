@@ -20,6 +20,8 @@ import {
   fetchMonitorRuns,
   fetchMonitors,
   fetchOpsMetrics,
+  fetchPlaybookOutcomes,
+  fetchPlaybooks,
   fetchKnowledgeRules,
   patchFindingReview,
   publishAuditToGitHub,
@@ -45,6 +47,8 @@ import type {
   MonitorRunRecord,
   MonitorSchedule,
   OpsMetricsResponse,
+  Playbook,
+  PlaybookOutcome,
   PublishedIssue,
   RemediationPatch,
   RuleKnowledgeResponse,
@@ -184,6 +188,8 @@ export function WorkbenchLayout({
   const [opsRules, setOpsRules] = useState<RuleKnowledgeResponse | null>(null);
   const [opsIncidents, setOpsIncidents] =
     useState<IncidentListResponse | null>(null);
+  const [opsPlaybooks, setOpsPlaybooks] = useState<Playbook[] | null>(null);
+  const [opsOutcomes, setOpsOutcomes] = useState<PlaybookOutcome[] | null>(null);
   const [opsLoading, setOpsLoading] = useState(false);
   const [opsError, setOpsError] = useState<string | null>(null);
 
@@ -387,11 +393,15 @@ export function WorkbenchLayout({
       fetchOpsMetrics(authToken, opsDays, controller.signal),
       fetchKnowledgeRules(authToken, controller.signal),
       fetchIncidents(authToken, opsDays, controller.signal),
+      fetchPlaybooks(authToken, controller.signal),
+      fetchPlaybookOutcomes(authToken, undefined, controller.signal),
     ])
-      .then(([metrics, rules, incidents]) => {
+      .then(([metrics, rules, incidents, playbooks, outcomes]) => {
         setOpsMetrics(metrics);
         setOpsRules(rules);
         setOpsIncidents(incidents);
+        setOpsPlaybooks(playbooks);
+        setOpsOutcomes(outcomes);
       })
       .catch((err: unknown) => {
         setOpsError(
@@ -1800,6 +1810,8 @@ export function WorkbenchLayout({
                 metrics={opsMetrics}
                 rules={opsRules}
                 incidents={opsIncidents}
+                playbooks={opsPlaybooks}
+                outcomes={opsOutcomes}
                 days={opsDays}
                 onDaysChange={setOpsDays}
                 onRefresh={() => setOpsRefreshTick((tick) => tick + 1)}

@@ -5,6 +5,9 @@ import type {
   IncidentListResponse,
   IncidentStatus,
   OpsMetricsResponse,
+  Playbook,
+  PlaybookOutcome,
+  PlaybookOutcomeStatus,
   RuleKnowledgeResponse,
   SeverityLevel,
 } from "@/types/audit";
@@ -13,6 +16,8 @@ export interface OpsPanelProps {
   metrics: OpsMetricsResponse | null;
   rules: RuleKnowledgeResponse | null;
   incidents: IncidentListResponse | null;
+  playbooks: Playbook[] | null;
+  outcomes: PlaybookOutcome[] | null;
   days: number;
   onDaysChange: (days: number) => void;
   onRefresh: () => void;
@@ -41,6 +46,16 @@ const SEVERITY_COLORS: Record<SeverityLevel, { fg: string; bg: string }> = {
   serious: { fg: "var(--accent-warn)", bg: "var(--accent-warn-tint)" },
   moderate: { fg: "var(--accent-info)", bg: "var(--accent-info-tint)" },
   minor: { fg: "var(--ink-muted)", bg: "var(--bg-subtle)" },
+};
+
+const OUTCOME_STATUS_COLORS: Record<
+  PlaybookOutcomeStatus,
+  { fg: string; bg: string }
+> = {
+  applied: { fg: "var(--accent-info)", bg: "var(--accent-info-tint)" },
+  verified_fixed: { fg: "var(--accent-verify)", bg: "var(--accent-verify-tint)" },
+  recurred: { fg: "var(--accent-critical)", bg: "var(--accent-critical-tint)" },
+  dismissed: { fg: "var(--ink-muted)", bg: "var(--bg-subtle)" },
 };
 
 const WINDOW_OPTIONS = [7, 30, 90] as const;
@@ -120,10 +135,41 @@ function MetricCard({
  * Operational Intelligence panel: org-scoped metrics window (audit effort,
  * monitor reliability, cost) plus the accumulated rule knowledge layer.
  */
+interface PlaybookRowStats {
+  byStatus: Record<string, number>;
+  holdsRate: number | null;
+  total: number;
+}
+
+function playbookStats(
+  playbookId: string,
+  outcomes: PlaybookOutcome[] | null,
+): PlaybookRowStats {
+  const byStatus: Record<string, number> = {};
+  let total = 0;
+  for (const outcome of outcomes ?? []) {
+    if (outcome.playbook_id !== playbookId) {
+      continue;
+    }
+    total += 1;
+    byStatus[outcome.status] = (byStatus[outcome.status] ?? 0) + 1;
+  }
+  const resolved =
+    (byStatus.verified_fixed ?? 0) + (byStatus.recurred ?? 0);
+  return {
+    byStatus,
+    holdsRate:
+      resolved > 0 ? (byStatus.verified_fixed ?? 0) / resolved : null,
+    total,
+  };
+}
+
 export function OpsPanel({
   metrics,
   rules,
   incidents,
+  playbooks,
+  outcomes,
   days,
   onDaysChange,
   onRefresh,
@@ -131,6 +177,9 @@ export function OpsPanel({
   error,
   onClose,
 }: OpsPanelProps) {
+  const [expandedPlaybookId, setExpandedPlaybookId] = React.useState<
+    string | null
+  >(null);
   const audits = metrics?.audits ?? null;
   const monitors = metrics?.monitors ?? null;
 
@@ -427,6 +476,148 @@ export function OpsPanel({
                           {formatTimestamp(rule.last_seen_at_utc)}
                         </td>
                       </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {playbooks ? (
+        <div>
+          <h3 className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+            Playbooks — remediation runbooks ({playbooks.length})
+          </h3>
+          {playbooks.length === 0 ? (
+            <p className="font-mono text-xs text-[var(--ink-muted)]">
+              No playbooks available.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[720px] border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="border-b-2 border-[var(--ink-primary)] text-left text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]">
+                    <th className="py-2 pr-3">Rule</th>
+                    <th className="py-2 pr-3">Title</th>
+                    <th className="py-2 pr-3">Source</th>
+                    <th className="py-2 pr-3 text-right">Ver</th>
+                    <th className="py-2 pr-3">Outcomes</th>
+                    <th className="py-2 text-right">Holds rate</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {playbooks.map((playbook) => {
+                    const stats = playbookStats(playbook.playbook_id, outcomes);
+                    const expanded = expandedPlaybookId === playbook.playbook_id;
+                    return (
+                      <React.Fragment key={playbook.playbook_id}>
+                        <tr
+                          className="border-b border-[var(--border-hairline)] cursor-pointer hover:bg-[var(--bg-subtle)]"
+                          onClick={() =>
+                            setExpandedPlaybookId(
+                              expanded ? null : playbook.playbook_id,
+                            )
+                          }
+                        >
+                          <td className="py-2 pr-3 font-semibold text-[var(--ink-primary)]">
+                            {playbook.rule_id}
+                          </td>
+                          <td className="py-2 pr-3 max-w-[220px] truncate text-[var(--ink-soft)]">
+                            {playbook.title}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <span
+                              className="inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                              style={
+                                playbook.source === "org"
+                                  ? {
+                                      color: "var(--accent-info)",
+                                      backgroundColor:
+                                        "var(--accent-info-tint)",
+                                      borderColor: "var(--accent-info)",
+                                    }
+                                  : {
+                                      color: "var(--ink-muted)",
+                                      backgroundColor: "var(--bg-subtle)",
+                                      borderColor: "var(--ink-muted)",
+                                    }
+                              }
+                            >
+                              {playbook.source}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-3 text-right tabular-nums">
+                            v{playbook.version}
+                          </td>
+                          <td className="py-2 pr-3">
+                            {stats.total === 0 ? (
+                              <span className="text-[var(--ink-muted)]">—</span>
+                            ) : (
+                              <span className="inline-flex flex-wrap gap-1">
+                                {(
+                                  [
+                                    "applied",
+                                    "verified_fixed",
+                                    "recurred",
+                                    "dismissed",
+                                  ] as PlaybookOutcomeStatus[]
+                                ).map((status) => {
+                                  const count = stats.byStatus[status] ?? 0;
+                                  if (count === 0) {
+                                    return null;
+                                  }
+                                  const colors = OUTCOME_STATUS_COLORS[status];
+                                  return (
+                                    <span
+                                      key={status}
+                                      className="inline-block rounded border px-1 py-0.5 text-[9px] font-bold uppercase"
+                                      style={{
+                                        color: colors.fg,
+                                        backgroundColor: colors.bg,
+                                        borderColor: colors.fg,
+                                      }}
+                                      title={status.replace("_", " ")}
+                                    >
+                                      {status === "verified_fixed"
+                                        ? "fixed"
+                                        : status === "applied"
+                                          ? "applied"
+                                          : status}
+                                      {" "}
+                                      {count}
+                                    </span>
+                                  );
+                                })}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 text-right tabular-nums">
+                            {formatPct(stats.holdsRate)}
+                          </td>
+                        </tr>
+                        {expanded ? (
+                          <tr className="border-b border-[var(--border-hairline)]">
+                            <td colSpan={6} className="py-3 pr-3">
+                              <p className="text-[var(--ink-soft)]">
+                                {playbook.summary}
+                              </p>
+                              <p className="mt-1 text-[10px] text-[var(--ink-muted)]">
+                                {playbook.wcag_criterion} ·{" "}
+                                {playbook.aoda_section} · {playbook.steps.length}{" "}
+                                steps
+                                {!playbook.enabled ? " · disabled" : ""}
+                              </p>
+                              <ol className="mt-2 list-decimal space-y-0.5 pl-5 text-[var(--ink-soft)]">
+                                {playbook.steps.map((step, index) => (
+                                  <li key={index}>{step}</li>
+                                ))}
+                              </ol>
+                            </td>
+                          </tr>
+                        ) : null}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
