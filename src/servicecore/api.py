@@ -55,6 +55,7 @@ from servicecore.exporter import (
     verify_bundle,
 )
 from servicecore.github_publisher import PublishedIssue, publish_bundle_to_github
+from servicecore.incidents import IncidentRecord, derive_incidents
 from servicecore.sarif import export_sarif
 from servicecore.scanners import ScannerBackend, validate_public_url
 from servicecore.schemas import (
@@ -86,6 +87,7 @@ __all__ = [
     "ExportResponse",
     "HealthcheckResponse",
     "InMemoryAuditStore",
+    "IncidentListResponse",
     "MetricsResponse",
     "MonitorHealthResponse",
     "OpsMetricsResponse",
@@ -342,6 +344,17 @@ class OpsMetricsResponse(BaseModel):
     audits: OpsAuditMetrics
     monitors: OpsMonitorMetrics
     cost_per_audit_usd: float | None = Field(default=None, ge=0.0)
+
+
+class IncidentListResponse(BaseModel):
+    """Paginated, org-scoped incident history derived from monitor run records."""
+
+    org_id: str = Field(min_length=1)
+    window_days: int = Field(ge=1)
+    generated_at_utc: datetime
+    monitors_capped: bool
+    total: int = Field(ge=0)
+    incidents: list[IncidentRecord] = Field(default_factory=list)
 
 
 def _enforce_rate_limit(request: Request, key: str) -> None:
@@ -1105,6 +1118,66 @@ def create_app(
             cost_per_audit_usd=(
                 total_llm_cost / audits_created if audits_created else None
             ),
+        )
+
+    @app.get("/incidents", response_model=IncidentListResponse)
+    def list_incidents_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        days: int = Query(default=90, ge=1, le=3650),
+        incident_status: Literal["open", "resolved", "all"] = Query(
+            default="all", alias="status"
+        ),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> IncidentListResponse:
+        active_store: AuditStore = request.app.state.store
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(days=days)
+
+        page_size = 200
+        max_monitors = 500
+        monitors: list[MonitorSchedule] = []
+        runs_by_monitor: dict[str, list[MonitorRunRecord]] = {}
+        monitors_scanned = 0
+        monitors_capped = False
+        monitor_offset = 0
+        while monitors_scanned < max_monitors:
+            monitor_page = active_store.list_monitors_for_org(
+                tenant.org_id,
+                limit=min(page_size, max_monitors - monitors_scanned),
+                offset=monitor_offset,
+            )
+            if not monitor_page:
+                break
+            monitors_scanned += len(monitor_page)
+            monitors.extend(monitor_page)
+            for monitor in monitor_page:
+                runs_by_monitor[monitor.monitor_id] = (
+                    active_store.list_monitor_runs(
+                        tenant.org_id, monitor.monitor_id, limit=200, offset=0
+                    )
+                )
+            if len(monitor_page) < page_size:
+                break
+            monitor_offset += page_size
+            if monitors_scanned >= max_monitors:
+                monitors_capped = True
+
+        incidents = derive_incidents(monitors, runs_by_monitor, now=now)
+        filtered = [
+            incident
+            for incident in incidents
+            if (incident_status == "all" or incident.status == incident_status)
+            and (incident.status == "open" or incident.opened_at_utc >= cutoff)
+        ]
+        return IncidentListResponse(
+            org_id=tenant.org_id,
+            window_days=days,
+            generated_at_utc=now,
+            monitors_capped=monitors_capped,
+            total=len(filtered),
+            incidents=filtered[offset : offset + limit],
         )
 
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)

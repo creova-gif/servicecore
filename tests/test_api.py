@@ -1127,6 +1127,78 @@ def test_ops_metrics_endpoint_aggregates_window() -> None:
     assert empty_data["cost_per_audit_usd"] is None
 
 
+def test_incidents_endpoint_derives_history() -> None:
+    class _PhaseScanner:
+        def __init__(self) -> None:
+            self.call_count = 0
+
+        def _finding(self, finding_id: str, fp: str, target: str) -> FindingEvidence:
+            return FindingEvidence(
+                finding_id=finding_id,
+                source="axe-core",
+                rule_id="image-alt",
+                severity="critical",
+                wcag_criterion="WCAG 2.1 SC 1.1.1",
+                aoda_section="AODA IASR s.14(4)",
+                target_url=target,
+                target_selector=f"img.{fp}",
+                raw_snippet=f'<img class="{fp}">',
+                component_fingerprint=fp,
+                raw_scanner_sha256="a" * 64,
+                description=f"finding {fp}",
+            )
+
+        def scan(self, target: str) -> list[FindingEvidence]:
+            self.call_count += 1
+            if self.call_count == 1:
+                return [self._finding("f-a", "fp-a", target)]
+            if self.call_count in (2, 3):
+                return [self._finding("f-b", "fp-b", target)]
+            return []
+
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+        scanner=_PhaseScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers_a = _auth_header("org-a", sub="alice")
+    headers_b = _auth_header("org-b", sub="bob")
+
+    monitor_resp = client.post(
+        "/monitors",
+        json={"target_url": "https://example.com"},
+        headers=headers_a,
+    )
+    assert monitor_resp.status_code == 201
+    monitor_id = monitor_resp.json()["monitor_id"]
+    run_ids = []
+    for _ in range(4):
+        run_resp = client.post(f"/monitors/{monitor_id}/run", headers=headers_a)
+        assert run_resp.status_code == 200
+        run_ids.append(run_resp.json()["run_record"]["run_id"])
+
+    resp = client.get("/incidents", headers=headers_a)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["org_id"] == "org-a"
+    assert data["total"] == 1
+    incident = data["incidents"][0]
+    assert incident["status"] == "resolved"
+    assert incident["monitor_id"] == monitor_id
+    assert incident["opened_run_id"] == run_ids[1]
+    assert incident["new_regressions"] == 1
+    assert incident["fixed_count"] == 1
+    assert incident["duration_hours"] is not None
+    assert incident["duration_hours"] >= 0
+
+    # Status filter + org isolation
+    open_only = client.get("/incidents?status=open", headers=headers_a)
+    assert open_only.json()["total"] == 0
+    assert client.get("/incidents", headers=headers_b).json()["total"] == 0
+
+
 def test_run_due_scheduler_key_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGSCHED", "sched-key-1")
     monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGOTHER", "sched-key-2")
