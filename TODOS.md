@@ -18,13 +18,8 @@ Deferred work surfaced by reviews. Each entry records its decision ID and why it
 - **Resolved:** same fix as T4 — the post-`run_audit` section is wrapped so bundle save, diff, monitor merge, and alert bookkeeping failures all update the existing run row instead of escaping to the belt. Additionally `run_due_monitors` gained `time_budget_seconds` (default 240s) so a sweep stops *starting* new monitors before the Cloud Run request deadline; remaining work is reported via `truncated`/`remaining_due`.
 - **Residual:** an in-flight monitor cannot be preempted — a single monitor whose scan+alert exceeds the platform timeout can still lose its row update (the belt now records a failed row, but `last_run_at_utc` stays stale → retried next sweep, which is the desired recovery). True run fencing remains T1.
 
-## T8 — `monitor_runs` has no retention bound (P3, adversarial review 2026-12-01)
-- **What:** `monitor_runs` grows unboundedly — failed rows are never tombstoned, `count_monitor_runs` scans per dashboard scrape, and there is no prune path analogous to `prune_audits`.
-- **Why:** Long-lived deployments accumulate run history indefinitely; Workbench run-history queries degrade.
-- **Pros:** age/count-based prune (respecting `pruned` tombstones) keeps the table bounded.
-- **Cons:** retention policy decision (how long to keep run rows vs audit bundles).
-- **Context:** `src/servicecore/store.py` `save_monitor_run`/`list_monitor_runs`; `prune_audits` is the model.
-- **Effort:** human S / CC S.
+## T8 — ~~`monitor_runs` has no retention bound~~ DONE (2026-12-03)
+- **Resolved:** `servicecore prune-monitor-runs --older-than <cutoff>` hard-deletes `monitor_runs` rows for an org via `prune_monitor_runs`/`delete_monitor_runs_before`. Safe for metrics because outcome counters moved to a cumulative `monitor_run_totals` table (buckets `run:*`/`alert:*`, maintained on every `save_monitor_run` insert/outcome-revision, backfilled on boot with `MAX()` upserts so totals stay monotonic across prunes and restarts). `/metrics/prometheus` now reads totals instead of scanning `monitor_runs` per scrape — also fixing the per-scrape scan cost noted here. Incident history derived from run records is bounded to the retention window by design.
 
 ## T9 — Minor hardening notes from adversarial review (P4, 2026-12-01)
 - **What:** Consolidated low-severity items: (a) `monitor:{id}` synthetic `audit_id` events (`monitor.run_failed`, `alert.*`) are unreachable via `GET /audits/{id}/events`; (b) `servicecore audit-prune --older-than` huge durations raise uncaught `OverflowError`; (c) Workbench monitor run-history cache never refreshes on expand/run-due; (d) `InMemoryAuditStore` vs `SQLiteAuditStore` list ordering/pagination semantics drift; (e) scheduler `run-due` sweeps share the tenant API rate-limit bucket — a busy org can 429 its own scheduler; (f) webhook SSRF DNS-rebinding TOCTOU persists (validated hostname can re-resolve to a private IP at connect time) — wider blast radius now that stored monitor webhooks fire on cadence.

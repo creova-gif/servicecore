@@ -21,6 +21,7 @@ __all__ = [
     "InMemoryAuditStore",
     "SQLiteAuditStore",
     "prune_audits",
+    "prune_monitor_runs",
 ]
 
 
@@ -86,6 +87,19 @@ class AuditStore(Protocol):
         """Tombstone monitor_runs rows whose audit_id was pruned; return count."""
         ...
 
+    def monitor_run_totals(self) -> dict[str, int]:
+        """Cumulative monitor-run outcome counters (monotonic; survive row pruning).
+
+        Buckets are ``run:{run_outcome}`` and ``alert:{alert_outcome}`` for
+        non-``none`` alert outcomes. These feed the Prometheus counters so they
+        must not decrement when ``monitor_runs`` rows are pruned.
+        """
+        ...
+
+    def delete_monitor_runs_before(self, org_id: str, before: datetime) -> int:
+        """Hard-delete monitor_runs rows for org_id older than ``before``; return count."""
+        ...
+
     def try_claim_monitor_run(
         self,
         org_id: str,
@@ -136,6 +150,7 @@ class InMemoryAuditStore:
         self._bundles: dict[tuple[str, str], AuditBundle] = {}
         self._monitors: dict[tuple[str, str], MonitorSchedule] = {}
         self._monitor_runs: dict[tuple[str, str], MonitorRunRecord] = {}
+        self._monitor_run_totals: dict[str, int] = {}
         self._run_claims: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._events: dict[tuple[str, str], list[AuditEvent]] = {}
 
@@ -192,6 +207,48 @@ class InMemoryAuditStore:
             if existing is not None and existing.pruned and not record.pruned:
                 record = record.model_copy(update={"pruned": True})
             self._monitor_runs[(record.org_id, record.run_id)] = record
+            self._adjust_monitor_run_totals(existing, record)
+
+    def _adjust_monitor_run_totals(
+        self, existing: MonitorRunRecord | None, record: MonitorRunRecord
+    ) -> None:
+        """Keep cumulative outcome counters in sync with run-row inserts/updates."""
+        if existing is None:
+            self._bump_monitor_run_total(f"run:{record.run_outcome}")
+            if record.alert_outcome != "none":
+                self._bump_monitor_run_total(f"alert:{record.alert_outcome}")
+            return
+        if existing.run_outcome != record.run_outcome:
+            self._bump_monitor_run_total(f"run:{existing.run_outcome}", -1)
+            self._bump_monitor_run_total(f"run:{record.run_outcome}")
+        if existing.alert_outcome != record.alert_outcome:
+            if existing.alert_outcome != "none":
+                self._bump_monitor_run_total(f"alert:{existing.alert_outcome}", -1)
+            if record.alert_outcome != "none":
+                self._bump_monitor_run_total(f"alert:{record.alert_outcome}")
+
+    def _bump_monitor_run_total(self, bucket: str, delta: int = 1) -> None:
+        total = self._monitor_run_totals.get(bucket, 0) + delta
+        if total <= 0:
+            self._monitor_run_totals.pop(bucket, None)
+        else:
+            self._monitor_run_totals[bucket] = total
+
+    def monitor_run_totals(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._monitor_run_totals)
+
+    def delete_monitor_runs_before(self, org_id: str, before: datetime) -> int:
+        cutoff = _ensure_utc(before)
+        with self._lock:
+            doomed = [
+                key
+                for key, record in self._monitor_runs.items()
+                if key[0] == org_id and _ensure_utc(record.run_at_utc) < cutoff
+            ]
+            for key in doomed:
+                del self._monitor_runs[key]
+            return len(doomed)
 
     def list_monitor_runs(
         self, org_id: str, monitor_id: str, limit: int = 50, offset: int = 0
@@ -420,6 +477,37 @@ class SQLiteAuditStore:
                         )
                         """
                     )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS monitor_run_totals (
+                            bucket TEXT PRIMARY KEY,
+                            total INTEGER NOT NULL DEFAULT 0
+                        )
+                        """
+                    )
+                    # Backfill cumulative outcome counters from retained rows.
+                    # MAX() keeps totals monotonic: rows pruned after the last
+                    # boot leave totals >= the recomputed group-by, which wins.
+                    conn.execute(
+                        """
+                        INSERT INTO monitor_run_totals (bucket, total)
+                        SELECT 'run:' || run_outcome, COUNT(*)
+                        FROM monitor_runs GROUP BY run_outcome
+                        ON CONFLICT(bucket) DO UPDATE SET
+                            total = MAX(total, excluded.total)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO monitor_run_totals (bucket, total)
+                        SELECT 'alert:' || alert_outcome, COUNT(*)
+                        FROM monitor_runs
+                        WHERE alert_outcome != 'none'
+                        GROUP BY alert_outcome
+                        ON CONFLICT(bucket) DO UPDATE SET
+                            total = MAX(total, excluded.total)
+                        """
+                    )
             finally:
                 self._close_if_ephemeral(conn)
 
@@ -593,6 +681,13 @@ class SQLiteAuditStore:
             conn = self._connect()
             try:
                 with conn:
+                    previous = conn.execute(
+                        """
+                        SELECT run_outcome, alert_outcome FROM monitor_runs
+                        WHERE org_id = ? AND run_id = ?
+                        """,
+                        (record.org_id, record.run_id),
+                    ).fetchone()
                     conn.execute(
                         """
                         INSERT INTO monitor_runs (
@@ -621,8 +716,42 @@ class SQLiteAuditStore:
                             run_json,
                         ),
                     )
+                    self._adjust_monitor_run_totals(conn, record, previous)
             finally:
                 self._close_if_ephemeral(conn)
+
+    @staticmethod
+    def _adjust_monitor_run_totals(
+        conn: sqlite3.Connection,
+        record: MonitorRunRecord,
+        previous: tuple[str, str] | None,
+    ) -> None:
+        """Keep cumulative outcome counters in sync with run-row inserts/updates."""
+        deltas: list[tuple[str, int]] = []
+        if previous is None:
+            deltas.append((f"run:{record.run_outcome}", 1))
+            if record.alert_outcome != "none":
+                deltas.append((f"alert:{record.alert_outcome}", 1))
+        else:
+            prev_run, prev_alert = previous
+            if prev_run != record.run_outcome:
+                deltas.append((f"run:{prev_run}", -1))
+                deltas.append((f"run:{record.run_outcome}", 1))
+            if prev_alert != record.alert_outcome:
+                if prev_alert != "none":
+                    deltas.append((f"alert:{prev_alert}", -1))
+                if record.alert_outcome != "none":
+                    deltas.append((f"alert:{record.alert_outcome}", 1))
+        for bucket, delta in deltas:
+            conn.execute(
+                """
+                INSERT INTO monitor_run_totals (bucket, total)
+                VALUES (?, ?)
+                ON CONFLICT(bucket) DO UPDATE SET
+                    total = MAX(0, monitor_run_totals.total + excluded.total)
+                """,
+                (bucket, delta),
+            )
 
     def list_monitor_runs(
         self, org_id: str, monitor_id: str, limit: int = 50, offset: int = 0
@@ -694,6 +823,36 @@ class SQLiteAuditStore:
                         WHERE org_id = ? AND audit_id = ? AND pruned = 0
                         """,
                         (org_id, audit_id),
+                    )
+                    return cursor.rowcount
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def monitor_run_totals(self) -> dict[str, int]:
+        """Cumulative monitor-run outcome counters (monotonic; survive pruning)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT bucket, total FROM monitor_run_totals"
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        return {str(bucket): int(total) for bucket, total in rows}
+
+    def delete_monitor_runs_before(self, org_id: str, before: datetime) -> int:
+        """Hard-delete monitor_runs rows for org_id older than ``before``."""
+        cutoff = _ensure_utc(before).isoformat()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        """
+                        DELETE FROM monitor_runs
+                        WHERE org_id = ? AND run_at_utc < ?
+                        """,
+                        (org_id, cutoff),
                     )
                     return cursor.rowcount
             finally:
@@ -921,3 +1080,22 @@ def prune_audits(
         store.mark_monitor_runs_pruned(org_id, bundle.audit_id)
         stats["deleted"] += 1
     return stats
+
+
+def prune_monitor_runs(
+    store: AuditStore,
+    org_id: str,
+    older_than: datetime,
+) -> dict[str, int]:
+    """Hard-delete monitor_runs rows for ``org_id`` older than ``older_than``.
+
+    Run rows are operational telemetry, not evidence — signed audit bundles
+    and their ``monitor_runs.pruned`` tombstone semantics are unaffected.
+    Outcome counters live in ``monitor_run_totals`` and are monotonic, so
+    pruning rows does not decrement ``servicecore_monitor_runs_total``.
+    Incident history derived from run records is bounded to the retention
+    window by design.
+    """
+    cutoff = _ensure_utc(older_than)
+    deleted = store.delete_monitor_runs_before(org_id, cutoff)
+    return {"deleted": deleted}

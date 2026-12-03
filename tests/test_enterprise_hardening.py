@@ -1300,3 +1300,117 @@ def test_delete_missing_audit_preserves_events_sqlite(tmp_path: Path) -> None:
     resp = client.delete("/audits/monitor:mon-1", headers=headers)
     assert resp.status_code == 404
     assert len(store.list_events("org-delaudit", "monitor:mon-1")) == 1
+
+
+def _run_record(
+    run_id: str,
+    *,
+    org_id: str = "org-totals",
+    run_at: datetime | None = None,
+    run_outcome: str = "success",
+    alert_outcome: str = "none",
+) -> MonitorRunRecord:
+    return MonitorRunRecord(
+        run_id=run_id,
+        org_id=org_id,
+        monitor_id="mon-totals",
+        run_at_utc=run_at or datetime.now(UTC),
+        run_outcome=run_outcome,  # type: ignore[arg-type]
+        alert_outcome=alert_outcome,  # type: ignore[arg-type]
+    )
+
+
+def test_monitor_run_totals_accumulate_and_survive_row_prune(tmp_path: Path) -> None:
+    """T8: cumulative outcome counters are monotonic across save_monitor_run upserts
+    and monitor_runs row deletion; fails_when=totals mirror the pruned table."""
+    store = SQLiteAuditStore(tmp_path / "totals.db")
+    store.save_monitor_run(
+        _run_record("run-t1", run_outcome="success", alert_outcome="delivered")
+    )
+    store.save_monitor_run(
+        _run_record("run-t2", run_outcome="failed", alert_outcome="failed")
+    )
+    # Upsert revision: outcome flip adjusts totals, not double-counts.
+    store.save_monitor_run(
+        _run_record("run-t2", run_outcome="success", alert_outcome="none")
+    )
+
+    totals = store.monitor_run_totals()
+    assert totals["run:success"] == 2
+    assert totals.get("run:failed", 0) == 0
+    assert totals.get("alert:delivered", 0) == 1
+    assert totals.get("alert:failed", 0) == 0
+
+    # Hard-delete every retained row; totals must not move.
+    assert store.delete_monitor_runs_before(
+        "org-totals", datetime.now(UTC) + timedelta(days=1)
+    ) == 2
+    assert store.list_monitor_runs("org-totals", "mon-totals") == []
+    assert store.monitor_run_totals()["run:success"] == 2
+
+
+def test_monitor_run_totals_backfill_on_reopen(tmp_path: Path) -> None:
+    """T8: reopening a DB backfills totals from retained rows via MAX() upsert."""
+    db = tmp_path / "backfill.db"
+    store = SQLiteAuditStore(db)
+    store.save_monitor_run(_run_record("run-b1", run_outcome="failed"))
+    del store
+
+    reopened = SQLiteAuditStore(db)
+    assert reopened.monitor_run_totals().get("run:failed") == 1
+
+
+def test_monitor_run_totals_in_memory() -> None:
+    store = InMemoryAuditStore()
+    store.save_monitor_run(_run_record("run-m1", run_outcome="success"))
+    store.save_monitor_run(_run_record("run-m2", run_outcome="failed", alert_outcome="failed"))
+    store.delete_monitor_runs_before("org-totals", datetime.now(UTC) + timedelta(days=1))
+    totals = store.monitor_run_totals()
+    assert totals["run:success"] == 1
+    assert totals["run:failed"] == 1
+    assert totals["alert:failed"] == 1
+
+
+def test_prune_monitor_runs_deletes_only_old_rows_for_org(tmp_path: Path) -> None:
+    from servicecore.store import prune_monitor_runs
+
+    store = SQLiteAuditStore(tmp_path / "prune_runs.db")
+    now = datetime.now(UTC)
+    store.save_monitor_run(_run_record("run-old", run_at=now - timedelta(days=40)))
+    store.save_monitor_run(_run_record("run-new", run_at=now))
+    store.save_monitor_run(
+        _run_record("run-other-org", org_id="org-other", run_at=now - timedelta(days=40))
+    )
+
+    stats = prune_monitor_runs(store, "org-totals", now - timedelta(days=30))
+    assert stats == {"deleted": 1}
+    remaining = store.list_monitor_runs("org-totals", "mon-totals")
+    assert [r.run_id for r in remaining] == ["run-new"]
+    other = store.list_monitor_runs("org-other", "mon-totals")
+    assert [r.run_id for r in other] == ["run-other-org"]
+    # Counters still reflect all three executions.
+    assert store.monitor_run_totals()["run:success"] == 3
+
+
+def test_prometheus_monitor_counters_survive_run_prune(tmp_path: Path) -> None:
+    """T8: /metrics/prometheus counters are cumulative — pruning run rows must not
+    decrement servicecore_monitor_runs_total; fails_when=endpoint reverts to
+    count_monitor_runs over the prunable table."""
+    db = tmp_path / "metrics_prune.db"
+    store = SQLiteAuditStore(db)
+    app = create_app(auth_secret=_AUTH_SECRET, store=store)
+    client = TestClient(app)
+
+    now = datetime.now(UTC)
+    store.save_monitor_run(
+        _run_record("run-p1", run_at=now - timedelta(days=40), run_outcome="success")
+    )
+    store.save_monitor_run(_run_record("run-p2", run_at=now))
+
+    from servicecore.store import prune_monitor_runs
+
+    prune_monitor_runs(store, "org-totals", now - timedelta(days=30))
+
+    resp = client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    assert 'servicecore_monitor_runs_total{outcome="success"} 2\n' in resp.text

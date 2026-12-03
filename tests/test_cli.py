@@ -596,3 +596,50 @@ def test_parse_older_than_accepts_iso_and_units(tmp_path: Path) -> None:
     for bad in ("0d", "-5h", "10x", ""):
         with pytest.raises(ValueError):
             _parse_older_than(bad)
+
+
+def test_cli_prune_monitor_runs_deletes_only_old(tmp_path: Path, capsys: object) -> None:
+    from datetime import timedelta
+
+    from servicecore.schemas import MonitorRunRecord
+
+    db_path = tmp_path / "prune_runs.db"
+    store = SQLiteAuditStore(db_path)
+    now = datetime.now(UTC)
+    store.save_monitor_run(
+        MonitorRunRecord(
+            run_id="run-cli-old",
+            org_id="org-cli",
+            monitor_id="mon-cli",
+            run_at_utc=now - timedelta(days=40),
+            run_outcome="success",
+        )
+    )
+    store.save_monitor_run(
+        MonitorRunRecord(
+            run_id="run-cli-new",
+            org_id="org-cli",
+            monitor_id="mon-cli",
+            run_at_utc=now,
+            run_outcome="success",
+        )
+    )
+
+    rc = main(
+        [
+            "prune-monitor-runs",
+            "--db-path",
+            str(db_path),
+            "--org-id",
+            "org-cli",
+            "--older-than",
+            "30d",
+        ]
+    )
+    assert rc == 0
+    summary = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert summary["deleted"] == 1
+    remaining = store.list_monitor_runs("org-cli", "mon-cli")
+    assert [r.run_id for r in remaining] == ["run-cli-new"]
+    # Cumulative counters still count both executions.
+    assert store.monitor_run_totals()["run:success"] == 2
