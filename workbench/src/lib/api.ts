@@ -15,6 +15,8 @@ import type {
   Playbook,
   PlaybookOutcome,
   PlaybookOutcomeListResponse,
+  Policy,
+  PolicyEvaluation,
   PublishGitHubResponse,
   ReviewStatus,
   RuleKnowledgeResponse,
@@ -706,6 +708,38 @@ export async function fetchComponentRegistry(
     token,
     signal,
   });
+}
+
+/**
+ * Fetch org-authored policies (ADR-003), newest updated first.
+ */
+export async function fetchPolicies(
+  token: string,
+  signal?: AbortSignal,
+): Promise<Policy[]> {
+  return requestJson<Policy[]>("/policies", {
+    method: "GET",
+    token,
+    signal,
+  });
+}
+
+/**
+ * Fetch policy verdicts recorded for one audit (ADR-003).
+ */
+export async function fetchAuditPolicyEvaluations(
+  auditId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<PolicyEvaluation[]> {
+  return requestJson<PolicyEvaluation[]>(
+    `/audits/${encodeURIComponent(auditId)}/policy-evaluations`,
+    {
+      method: "GET",
+      token,
+      signal,
+    },
+  );
 }
 
 /**

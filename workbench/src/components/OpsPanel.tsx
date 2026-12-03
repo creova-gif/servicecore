@@ -9,6 +9,8 @@ import type {
   Playbook,
   PlaybookOutcome,
   PlaybookOutcomeStatus,
+  Policy,
+  PolicyEvaluationStatus,
   RuleKnowledgeResponse,
   SeverityLevel,
 } from "@/types/audit";
@@ -20,6 +22,7 @@ export interface OpsPanelProps {
   components: ComponentRegistryResponse | null;
   playbooks: Playbook[] | null;
   outcomes: PlaybookOutcome[] | null;
+  policies: Policy[] | null;
   days: number;
   onDaysChange: (days: number) => void;
   onRefresh: () => void;
@@ -58,6 +61,15 @@ const OUTCOME_STATUS_COLORS: Record<
   verified_fixed: { fg: "var(--accent-verify)", bg: "var(--accent-verify-tint)" },
   recurred: { fg: "var(--accent-critical)", bg: "var(--accent-critical-tint)" },
   dismissed: { fg: "var(--ink-muted)", bg: "var(--bg-subtle)" },
+};
+
+const POLICY_STATUS_COLORS: Record<
+  PolicyEvaluationStatus,
+  { fg: string; bg: string }
+> = {
+  pass: { fg: "var(--accent-verify)", bg: "var(--accent-verify-tint)" },
+  warn: { fg: "var(--accent-warn)", bg: "var(--accent-warn-tint)" },
+  fail: { fg: "var(--accent-critical)", bg: "var(--accent-critical-tint)" },
 };
 
 const WINDOW_OPTIONS = [7, 30, 90] as const;
@@ -173,6 +185,7 @@ export function OpsPanel({
   components,
   playbooks,
   outcomes,
+  policies,
   days,
   onDaysChange,
   onRefresh,
@@ -181,6 +194,9 @@ export function OpsPanel({
   onClose,
 }: OpsPanelProps) {
   const [expandedPlaybookId, setExpandedPlaybookId] = React.useState<
+    string | null
+  >(null);
+  const [expandedPolicyId, setExpandedPolicyId] = React.useState<
     string | null
   >(null);
   const audits = metrics?.audits ?? null;
@@ -670,6 +686,109 @@ export function OpsPanel({
                                   <li key={index}>{step}</li>
                                 ))}
                               </ol>
+                            </td>
+                          </tr>
+                        ) : null}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {policies ? (
+        <div>
+          <h3 className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+            Policies — org assertion sets ({policies.length})
+          </h3>
+          {policies.length === 0 ? (
+            <p className="font-mono text-xs text-[var(--ink-muted)]">
+              No policies configured — verdicts appear here once org policies
+              are created (ADR-003).
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="border-b-2 border-[var(--ink-primary)] text-left text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]">
+                    <th className="py-2 pr-3">Name</th>
+                    <th className="py-2 pr-3 text-right">Ver</th>
+                    <th className="py-2 pr-3 text-right">Clauses</th>
+                    <th className="py-2 pr-3">Flags</th>
+                    <th className="py-2 text-right">Updated</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {policies.map((policy) => {
+                    const expanded = expandedPolicyId === policy.policy_id;
+                    return (
+                      <React.Fragment key={policy.policy_id}>
+                        <tr
+                          className="border-b border-[var(--border-hairline)] cursor-pointer hover:bg-[var(--bg-subtle)]"
+                          onClick={() =>
+                            setExpandedPolicyId(
+                              expanded ? null : policy.policy_id,
+                            )
+                          }
+                        >
+                          <td className="py-2 pr-3 font-semibold text-[var(--ink-primary)]">
+                            {policy.name}
+                            {policy.is_default ? (
+                              <span className="ml-2 rounded border border-[var(--accent-info)] bg-[var(--accent-info-tint)] px-1 py-0.5 text-[9px] font-bold uppercase text-[var(--accent-info)]">
+                                default
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="py-2 pr-3 text-right tabular-nums">
+                            v{policy.version}
+                          </td>
+                          <td className="py-2 pr-3 text-right tabular-nums">
+                            {policy.rules.length}
+                          </td>
+                          <td className="py-2 pr-3">
+                            {!policy.enabled ? (
+                              <span className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+                                disabled
+                              </span>
+                            ) : (
+                              <span className="text-[var(--ink-muted)]">—</span>
+                            )}
+                          </td>
+                          <td className="py-2 text-right text-[var(--ink-muted)]">
+                            {formatTimestamp(policy.updated_at_utc)}
+                          </td>
+                        </tr>
+                        {expanded ? (
+                          <tr className="border-b border-[var(--border-hairline)]">
+                            <td colSpan={5} className="py-3 pr-3">
+                              {policy.description ? (
+                                <p className="text-[var(--ink-soft)]">
+                                  {policy.description}
+                                </p>
+                              ) : null}
+                              <ul className="mt-2 space-y-1">
+                                {policy.rules.map((rule, index) => (
+                                  <li
+                                    key={index}
+                                    className="font-mono text-[11px] text-[var(--ink-soft)]"
+                                  >
+                                    <span className="font-semibold text-[var(--ink-primary)]">
+                                      {rule.rule_id ?? "* (any rule)"}
+                                    </span>
+                                    {" — max "}
+                                    {rule.max_open_severity}
+                                    {rule.required
+                                      ? ""
+                                      : " · informational"}
+                                    {rule.blocks_export
+                                      ? " · blocks export"
+                                      : ""}
+                                  </li>
+                                ))}
+                              </ul>
                             </td>
                           </tr>
                         ) : null}
