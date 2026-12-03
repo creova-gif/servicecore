@@ -110,6 +110,8 @@ export interface QueuePanelProps {
   onBulkApproveBound: () => void;
   isBulkApproving?: boolean;
   severityCounts?: Record<SeverityLevel, number>;
+  severityFilter?: SeverityLevel | "ALL";
+  onSeverityFilterChange?: (severity: SeverityLevel | "ALL") => void;
 }
 
 /**
@@ -134,6 +136,8 @@ export function QueuePanel({
   onBulkApproveBound,
   isBulkApproving = false,
   severityCounts,
+  severityFilter = "ALL",
+  onSeverityFilterChange,
 }: QueuePanelProps) {
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)] border-r border-[var(--border-hairline)]">
@@ -218,19 +222,45 @@ export function QueuePanel({
               ) : null,
             )}
           </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+          <div className="mt-1 flex flex-wrap items-center gap-1 font-mono text-[10px] tabular-nums">
+            <button
+              type="button"
+              onClick={() => onSeverityFilterChange?.("ALL")}
+              className={`min-h-[44px] lg:min-h-[24px] rounded border px-1.5 py-0.5 font-semibold ${
+                severityFilter === "ALL"
+                  ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-surface)]"
+                  : "border-[var(--border-hairline)] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+              }`}
+            >
+              ALL {counts.total}
+            </button>
             {(
               [
-                ["critical", "◆"],
-                ["serious", "▲"],
-                ["moderate", "■"],
-                ["minor", "◇"],
+                ["critical", "◆", "var(--accent-critical)", "var(--accent-critical-tint)"],
+                ["serious", "▲", "var(--accent-warn)", "var(--accent-warn-tint)"],
+                ["moderate", "■", "var(--accent-info)", "var(--accent-info-tint)"],
+                ["minor", "◇", "var(--ink-muted)", "var(--bg-subtle)"],
               ] as const
-            ).map(([sev, glyph]) => (
-              <span key={sev}>
-                {glyph} {severityCounts[sev]}
-              </span>
-            ))}
+            ).map(([sev, glyph, color, tint]) => {
+              const active = severityFilter === sev;
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => onSeverityFilterChange?.(sev)}
+                  aria-pressed={active}
+                  className="min-h-[44px] lg:min-h-[24px] rounded border px-1.5 py-0.5"
+                  style={{
+                    borderColor: active ? color : "var(--border-hairline)",
+                    color: active ? color : "var(--ink-muted)",
+                    backgroundColor: active ? tint : "transparent",
+                    fontWeight: active ? 700 : 400,
+                  }}
+                >
+                  {glyph} {severityCounts[sev]}
+                </button>
+              );
+            })}
           </div>
         </div>
       ) : null}

@@ -180,6 +180,7 @@ describe("filterFindings", () => {
     aoda_section: "IASR 14(2)",
     source: "axe-core",
     target_selector: "img.hero-banner",
+    severity: "critical",
   });
   const f3 = makeFinding({
     finding_id: "f_3",
@@ -260,6 +261,21 @@ describe("filterFindings", () => {
     assert.deepEqual(
       filterFindings(findings, reviewMap, "APPROVED", "pypdf").map((f) => f.finding_id),
       [],
+    );
+  });
+
+  it("filters by severity and combines with status pill", () => {
+    assert.deepEqual(
+      filterFindings(findings, reviewMap, "ALL", "", "critical").map((f) => f.finding_id),
+      ["f_2"],
+    );
+    assert.deepEqual(
+      filterFindings(findings, reviewMap, "ALL", "", "serious").map((f) => f.finding_id),
+      ["f_1", "f_3", "f_4"],
+    );
+    assert.deepEqual(
+      filterFindings(findings, reviewMap, "PENDING", "", "serious").map((f) => f.finding_id),
+      ["f_1"],
     );
   });
 });
