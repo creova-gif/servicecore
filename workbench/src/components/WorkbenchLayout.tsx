@@ -16,6 +16,7 @@ import {
   fetchAuditEvents,
   fetchAudits,
   fetchIncidents,
+  fetchMonitorHealth,
   fetchMonitorRuns,
   fetchMonitors,
   fetchOpsMetrics,
@@ -40,6 +41,7 @@ import type {
   FindingEvidence,
   FindingReview,
   IncidentListResponse,
+  MonitorHealthResponse,
   MonitorRunRecord,
   MonitorSchedule,
   OpsMetricsResponse,
@@ -162,6 +164,9 @@ export function WorkbenchLayout({
   const [isRunningDueMonitors, setIsRunningDueMonitors] = useState(false);
   const [monitorRuns, setMonitorRuns] = useState<
     Record<string, MonitorRunRecord[]>
+  >({});
+  const [monitorHealth, setMonitorHealth] = useState<
+    Record<string, MonitorHealthResponse>
   >({});
   const [expandedRunsMonitorId, setExpandedRunsMonitorId] = useState<
     string | null
@@ -1240,9 +1245,16 @@ export function WorkbenchLayout({
       setLoadingRunsMonitorId(monitor.monitor_id);
       setApiError(null);
       try {
-        const runs = await fetchMonitorRuns(monitor.monitor_id, authToken, {
-          limit: 20,
-        });
+        const [runs, health] = await Promise.all([
+          fetchMonitorRuns(monitor.monitor_id, authToken, {
+            limit: 20,
+          }),
+          fetchMonitorHealth(monitor.monitor_id, authToken),
+        ]);
+        setMonitorHealth((prev) => ({
+          ...prev,
+          [monitor.monitor_id]: health,
+        }));
         setMonitorRuns((prev) => ({
           ...prev,
           [monitor.monitor_id]: runs,
@@ -1743,6 +1755,7 @@ export function WorkbenchLayout({
                 void handleDeleteMonitor(m);
               }}
               monitorRuns={monitorRuns}
+              monitorHealth={monitorHealth}
               latestMonitorRuns={latestMonitorRuns}
               expandedRunsMonitorId={expandedRunsMonitorId}
               loadingRunsMonitorId={loadingRunsMonitorId}

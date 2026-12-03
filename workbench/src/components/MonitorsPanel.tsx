@@ -1,7 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import type { MonitorRunRecord, MonitorSchedule } from "@/types/audit";
+import type {
+  MonitorHealthResponse,
+  MonitorRunRecord,
+  MonitorSchedule,
+} from "@/types/audit";
 
 export interface MonitorsPanelProps {
   monitors: MonitorSchedule[];
@@ -25,6 +29,7 @@ export interface MonitorsPanelProps {
   updatingMonitorId: string | null;
   deletingMonitorId: string | null;
   monitorRuns: Record<string, MonitorRunRecord[]>;
+  monitorHealth: Record<string, MonitorHealthResponse | undefined>;
   expandedRunsMonitorId: string | null;
   loadingRunsMonitorId: string | null;
   onRunDueMonitors: () => void;
@@ -161,6 +166,7 @@ export function MonitorsPanel({
   updatingMonitorId,
   deletingMonitorId,
   monitorRuns,
+  monitorHealth,
   expandedRunsMonitorId,
   loadingRunsMonitorId,
   onRunDueMonitors,
@@ -489,6 +495,66 @@ export function MonitorsPanel({
                     </div>
                     {expandedRunsMonitorId === m.monitor_id ? (
                       <div className="border-t border-[var(--border-hairline)] px-4 py-2">
+                        {(() => {
+                          const health = monitorHealth[m.monitor_id];
+                          if (!health) {
+                            return null;
+                          }
+                          return (
+                            <dl className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11px]">
+                              <div className="flex items-center gap-1.5">
+                                <dt className="text-[var(--ink-muted)]">
+                                  Runs
+                                </dt>
+                                <dd className="tabular-nums text-[var(--ink-primary)]">
+                                  {health.total_runs}
+                                </dd>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <dt className="text-[var(--ink-muted)]">
+                                  Success
+                                </dt>
+                                <dd className="tabular-nums text-[var(--ink-primary)]">
+                                  {health.success_rate === null
+                                    ? "—"
+                                    : `${(health.success_rate * 100).toFixed(0)}%`}
+                                </dd>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <dt className="text-[var(--ink-muted)]">
+                                  Regressions
+                                </dt>
+                                <dd className="tabular-nums text-[var(--ink-primary)]">
+                                  {health.total_new_regressions}
+                                </dd>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <dt className="text-[var(--ink-muted)]">
+                                  Fixed
+                                </dt>
+                                <dd className="tabular-nums text-[var(--ink-primary)]">
+                                  {health.total_fixed}
+                                </dd>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <dt className="text-[var(--ink-muted)]">
+                                  Last outcome
+                                </dt>
+                                <dd
+                                  className={
+                                    health.last_outcome === "failed"
+                                      ? "font-bold text-[var(--accent-critical)]"
+                                      : health.last_outcome === "success"
+                                        ? "font-bold text-[var(--accent-verify-deep)]"
+                                        : "text-[var(--ink-primary)]"
+                                  }
+                                >
+                                  {health.last_outcome ?? "—"}
+                                </dd>
+                              </div>
+                            </dl>
+                          );
+                        })()}
                         {(monitorRuns[m.monitor_id] ?? []).length === 0 ? (
                           <p className="font-mono text-[11px] text-[var(--ink-muted)]">
                             No recorded runs yet.
