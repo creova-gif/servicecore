@@ -56,6 +56,12 @@ from servicecore.exporter import (
 )
 from servicecore.github_publisher import PublishedIssue, publish_bundle_to_github
 from servicecore.incidents import IncidentRecord, derive_incidents
+from servicecore.playbooks import (
+    effective_playbooks,
+    new_outcome_id,
+    new_playbook_id,
+    resolve_playbook,
+)
 from servicecore.sarif import export_sarif
 from servicecore.scanners import ScannerBackend, validate_public_url
 from servicecore.schemas import (
@@ -68,6 +74,8 @@ from servicecore.schemas import (
     MonitorRunRecord,
     MonitorRunResult,
     MonitorSchedule,
+    Playbook,
+    PlaybookOutcome,
     RunOutcome,
     ScannerError,
     SeverityLevel,
@@ -355,6 +363,54 @@ class IncidentListResponse(BaseModel):
     monitors_capped: bool
     total: int = Field(ge=0)
     incidents: list[IncidentRecord] = Field(default_factory=list)
+
+
+class PlaybookUpsertRequest(BaseModel):
+    """Create payload for an org-authored playbook (ADR-002)."""
+
+    rule_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    summary: str = ""
+    steps: list[str] = Field(default_factory=list)
+    patch_kind_hint: Literal["html_diff", "pdf_tag_action"] | None = None
+    wcag_criterion: str = ""
+    aoda_section: str = ""
+
+
+class PlaybookPatchRequest(BaseModel):
+    """Partial update payload for an org-authored playbook; bumps version."""
+
+    title: str | None = None
+    summary: str | None = None
+    steps: list[str] | None = None
+    patch_kind_hint: Literal["html_diff", "pdf_tag_action"] | None = None
+    wcag_criterion: str | None = None
+    aoda_section: str | None = None
+    enabled: bool | None = None
+
+
+class PlaybookApplyRequest(BaseModel):
+    """Attach a playbook to a finding; records an 'applied' outcome."""
+
+    playbook_id: str = Field(min_length=1)
+    monitor_id: str | None = None
+
+
+class PlaybookOutcomeStats(BaseModel):
+    """Aggregate outcome counts and holds rate for one playbook."""
+
+    by_status: dict[str, int] = Field(default_factory=dict)
+    holds_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class PlaybookOutcomeListResponse(BaseModel):
+    """Outcome history plus aggregate stats for one playbook."""
+
+    playbook_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    total: int = Field(ge=0)
+    stats: PlaybookOutcomeStats
+    outcomes: list[PlaybookOutcome] = Field(default_factory=list)
 
 
 def _enforce_rate_limit(request: Request, key: str) -> None:
@@ -1180,6 +1236,249 @@ def create_app(
             total=len(filtered),
             incidents=filtered[offset : offset + limit],
         )
+
+    @app.get("/playbooks", response_model=list[Playbook])
+    def list_playbooks_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        rule_id: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[Playbook]:
+        """Effective playbook set: org-authored rows plus unshadowed builtins."""
+        active_store: AuditStore = request.app.state.store
+        return effective_playbooks(
+            active_store, tenant.org_id, rule_id=rule_id, limit=limit, offset=offset
+        )
+
+    @app.post("/playbooks", response_model=Playbook, status_code=status.HTTP_201_CREATED)
+    def create_playbook_endpoint(
+        body: PlaybookUpsertRequest,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> Playbook:
+        _enforce_rate_limit(request, tenant.org_id)
+        active_store: AuditStore = request.app.state.store
+        existing = active_store.list_playbooks_for_org(
+            tenant.org_id, rule_id=body.rule_id, limit=50
+        )
+        if any(p.enabled for p in existing):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An enabled playbook already exists for rule_id {body.rule_id!r}",
+            )
+        now = datetime.now(UTC)
+        playbook = Playbook(
+            playbook_id=new_playbook_id(),
+            org_id=tenant.org_id,
+            rule_id=body.rule_id,
+            title=body.title,
+            summary=body.summary,
+            steps=body.steps,
+            patch_kind_hint=body.patch_kind_hint,
+            wcag_criterion=body.wcag_criterion,
+            aoda_section=body.aoda_section,
+            source="org",
+            version=1,
+            created_at_utc=now,
+            updated_at_utc=now,
+        )
+        active_store.save_playbook(playbook)
+        return playbook
+
+    @app.get("/playbooks/{playbook_id}", response_model=Playbook)
+    def get_playbook_endpoint(
+        playbook_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> Playbook:
+        active_store: AuditStore = request.app.state.store
+        playbook = resolve_playbook(active_store, tenant.org_id, playbook_id)
+        if playbook is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Playbook not found"
+            )
+        return playbook
+
+    @app.patch("/playbooks/{playbook_id}", response_model=Playbook)
+    def update_playbook_endpoint(
+        playbook_id: str,
+        body: PlaybookPatchRequest,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> Playbook:
+        active_store: AuditStore = request.app.state.store
+        existing = active_store.get_playbook(tenant.org_id, playbook_id)
+        if existing is None:
+            if resolve_playbook(active_store, tenant.org_id, playbook_id) is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Builtin playbooks are read-only; create an org playbook for the same rule_id to override",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Playbook not found"
+            )
+        updates = body.model_dump(exclude_unset=True)
+        if updates:
+            updates["version"] = existing.version + 1
+            updates["updated_at_utc"] = datetime.now(UTC)
+            existing = existing.model_copy(update=updates)
+            active_store.save_playbook(existing)
+        return existing
+
+    @app.delete("/playbooks/{playbook_id}", response_model=DeleteResponse)
+    def delete_playbook_endpoint(
+        playbook_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> DeleteResponse:
+        active_store: AuditStore = request.app.state.store
+        if not active_store.delete_playbook(tenant.org_id, playbook_id):
+            if resolve_playbook(active_store, tenant.org_id, playbook_id) is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Builtin playbooks cannot be deleted; disable an org override instead",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Playbook not found"
+            )
+        return DeleteResponse(deleted=True)
+
+    @app.get("/playbooks/{playbook_id}/outcomes", response_model=PlaybookOutcomeListResponse)
+    def list_playbook_outcomes_endpoint(
+        playbook_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+        limit: int = Query(default=50, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> PlaybookOutcomeListResponse:
+        active_store: AuditStore = request.app.state.store
+        if resolve_playbook(active_store, tenant.org_id, playbook_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Playbook not found"
+            )
+        all_outcomes = active_store.list_playbook_outcomes(
+            tenant.org_id, playbook_id=playbook_id, limit=1000
+        )
+        by_status: dict[str, int] = {}
+        for outcome in all_outcomes:
+            by_status[outcome.status] = by_status.get(outcome.status, 0) + 1
+        resolved = by_status.get("verified_fixed", 0) + by_status.get("recurred", 0)
+        holds_rate = (
+            by_status.get("verified_fixed", 0) / resolved if resolved > 0 else None
+        )
+        page = active_store.list_playbook_outcomes(
+            tenant.org_id,
+            playbook_id=playbook_id,
+            limit=limit,
+            offset=offset,
+        )
+        return PlaybookOutcomeListResponse(
+            playbook_id=playbook_id,
+            org_id=tenant.org_id,
+            total=len(all_outcomes),
+            stats=PlaybookOutcomeStats(by_status=by_status, holds_rate=holds_rate),
+            outcomes=page,
+        )
+
+    @app.post(
+        "/audits/{audit_id}/findings/{finding_id}/playbook",
+        response_model=PlaybookOutcome,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def apply_playbook_endpoint(
+        audit_id: str,
+        finding_id: str,
+        body: PlaybookApplyRequest,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> PlaybookOutcome:
+        """Record a playbook application against a finding (ADR-002).
+
+        Creates a ``PlaybookOutcome(status="applied")`` pinned to the playbook
+        version and the finding's component fingerprint. Monitor-derived
+        ``verified_fixed``/``recurred`` transitions happen inside monitor runs.
+        """
+        _enforce_rate_limit(request, tenant.org_id)
+        active_store: AuditStore = request.app.state.store
+        bundle = active_store.get(tenant.org_id, audit_id)
+        if bundle is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Audit not found"
+            )
+        finding = next(
+            (f for f in bundle.findings if f.finding_id == finding_id), None
+        )
+        if finding is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found"
+            )
+        playbook = resolve_playbook(active_store, tenant.org_id, body.playbook_id)
+        if playbook is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Playbook not found"
+            )
+        if playbook.rule_id != finding.rule_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Playbook rule_id {playbook.rule_id!r} does not match finding rule_id {finding.rule_id!r}",
+            )
+        existing_outcomes = active_store.list_playbook_outcomes(
+            tenant.org_id, playbook_id=playbook.playbook_id, limit=500
+        )
+        if any(
+            o.audit_id == audit_id
+            and o.component_fingerprint == finding.component_fingerprint
+            for o in existing_outcomes
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A playbook outcome already exists for this finding",
+            )
+
+        monitor_id: str | None = None
+        if body.monitor_id is not None:
+            monitor = active_store.get_monitor(tenant.org_id, body.monitor_id)
+            if monitor is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Monitor not found"
+                )
+            monitor_id = monitor.monitor_id
+        else:
+            for monitor in active_store.list_monitors_for_org(tenant.org_id, limit=200):
+                if monitor.baseline_audit_id == audit_id:
+                    monitor_id = monitor.monitor_id
+                    break
+            if monitor_id is None:
+                for monitor in active_store.list_monitors_for_org(
+                    tenant.org_id, limit=200
+                ):
+                    if monitor.target_url == bundle.target_url:
+                        monitor_id = monitor.monitor_id
+                        break
+
+        outcome = PlaybookOutcome(
+            outcome_id=new_outcome_id(),
+            org_id=tenant.org_id,
+            playbook_id=playbook.playbook_id,
+            playbook_version=playbook.version,
+            audit_id=audit_id,
+            monitor_id=monitor_id,
+            component_fingerprint=finding.component_fingerprint,
+            rule_id=finding.rule_id,
+            applied_at_utc=datetime.now(UTC),
+            status="applied",
+        )
+        active_store.save_playbook_outcome(outcome)
+        _record_audit_event(
+            active_store,
+            tenant.org_id,
+            audit_id,
+            tenant.sub,
+            "playbook.applied",
+            f"Applied playbook {playbook.playbook_id} to finding {finding_id}",
+        )
+        return outcome
 
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)
     def run_monitor_endpoint(

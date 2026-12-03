@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from servicecore.cli import run_audit
 from servicecore.exporter import diff_bundles
+from servicecore.playbooks import derive_playbook_outcomes
 from servicecore.scanners import ScannerBackend, validate_public_url
 from servicecore.schemas import (
     AuditBundle,
@@ -545,6 +546,14 @@ def _execute_monitor_run_inner(
         if diff is not None:
             run_record.new_regressions_count = len(diff.new_regressions)
             run_record.fixed_count = len(diff.fixed)
+            derive_playbook_outcomes(
+                store,
+                monitor.org_id,
+                monitor.monitor_id,
+                diff,
+                run_record,
+                now=current_now,
+            )
 
         persisted_monitor = _persist_monitor_run_state(
             store,
