@@ -15,8 +15,11 @@ import {
   fetchAuditDiff,
   fetchAuditEvents,
   fetchAudits,
+  fetchKnowledgeRules,
+  fetchMonitorHealth,
   fetchMonitorRuns,
   fetchMonitors,
+  fetchOpsMetrics,
   getApiBaseUrl,
   patchFindingReview,
   publishAuditToGitHub,
@@ -762,5 +765,103 @@ describe("ApiError handling", () => {
         return true;
       },
     );
+  });
+});
+
+describe("ops intelligence API client functions", () => {
+  it("fetchOpsMetrics sends GET /ops/metrics?days=N with bearer token", async () => {
+    const metrics = {
+      org_id: "org_abc",
+      window_days: 30,
+      generated_at_utc: "2026-12-03T00:00:00Z",
+      audits_capped: false,
+      monitors_capped: false,
+      audits: {
+        audits_created: 2,
+        total_findings: 3,
+        pending_findings: 1,
+        reviewed_findings: 2,
+        review_completion_rate: 0.6667,
+        total_scan_duration_ms: 1200,
+        mean_scan_duration_ms: 600,
+        total_llm_cost_usd: 0.05,
+        mean_llm_cost_per_audit_usd: 0.025,
+        total_audit_price_usd: 3000,
+        mean_gross_margin_pct: 99.9,
+      },
+      monitors: {
+        monitors_total: 1,
+        runs_in_window: 4,
+        successful_runs: 4,
+        failed_runs: 0,
+        success_rate: 1,
+        total_new_regressions: 0,
+        total_fixed: 0,
+        median_hours_to_resolution: null,
+        unresolved_regressions: 0,
+      },
+      cost_per_audit_usd: 0.025,
+    };
+    const calls = mockFetch(() => Response.json(metrics, { status: 200 }));
+
+    const res = await fetchOpsMetrics("tok_ops", 30);
+    assert.deepEqual(res, metrics);
+    assert.equal(calls[0].url, "http://localhost:8000/ops/metrics?days=30");
+    assert.equal(calls[0].init?.method, "GET");
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_ops");
+  });
+
+  it("fetchMonitorHealth sends GET /monitors/{id}/health with bearer token", async () => {
+    const health = {
+      monitor_id: "mon_1",
+      org_id: "org_abc",
+      target_url: "https://example.com",
+      enabled: true,
+      total_runs: 2,
+      successful_runs: 2,
+      failed_runs: 0,
+      success_rate: 1,
+      total_new_regressions: 1,
+      total_fixed: 1,
+      last_run_at_utc: "2026-12-03T00:00:00Z",
+      last_outcome: "success",
+      recent_runs: [],
+    };
+    const calls = mockFetch(() => Response.json(health, { status: 200 }));
+
+    const res = await fetchMonitorHealth("mon_1", "tok_h");
+    assert.deepEqual(res, health);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/monitors/mon_1/health",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_h");
+  });
+
+  it("fetchKnowledgeRules sends GET /knowledge/rules with bearer token", async () => {
+    const knowledge = {
+      org_id: "org_abc",
+      audits_scanned: 2,
+      capped: false,
+      rules: [
+        {
+          rule_id: "image-alt",
+          severity: "critical",
+          total_findings: 2,
+          audits_affected: 2,
+          by_review_status: { APPROVED: 1, PENDING: 1 },
+          last_seen_at_utc: "2026-12-03T00:00:00Z",
+        },
+      ],
+    };
+    const calls = mockFetch(() => Response.json(knowledge, { status: 200 }));
+
+    const res = await fetchKnowledgeRules("tok_k");
+    assert.deepEqual(res, knowledge);
+    assert.equal(calls[0].url, "http://localhost:8000/knowledge/rules");
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_k");
   });
 });

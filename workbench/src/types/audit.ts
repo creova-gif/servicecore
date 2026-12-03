@@ -160,3 +160,81 @@ export interface AuditEvent {
   detail: string;
   created_at_utc: string;
 }
+
+export interface OpsAuditMetrics {
+  audits_created: number;
+  total_findings: number;
+  pending_findings: number;
+  reviewed_findings: number;
+  review_completion_rate: number | null;
+  total_scan_duration_ms: number;
+  mean_scan_duration_ms: number | null;
+  total_llm_cost_usd: number;
+  mean_llm_cost_per_audit_usd: number | null;
+  total_audit_price_usd: number;
+  mean_gross_margin_pct: number | null;
+}
+
+export interface OpsMonitorMetrics {
+  monitors_total: number;
+  runs_in_window: number;
+  successful_runs: number;
+  failed_runs: number;
+  success_rate: number | null;
+  total_new_regressions: number;
+  total_fixed: number;
+  median_hours_to_resolution: number | null;
+  unresolved_regressions: number;
+}
+
+export interface OpsMetricsResponse {
+  org_id: string;
+  window_days: number;
+  generated_at_utc: string;
+  audits_capped: boolean;
+  monitors_capped: boolean;
+  audits: OpsAuditMetrics;
+  monitors: OpsMonitorMetrics;
+  cost_per_audit_usd: number | null;
+}
+
+export interface MonitorHealthEntry {
+  run_id: string;
+  audit_id: string | null;
+  run_at_utc: string;
+  run_outcome: MonitorRunOutcome;
+  new_regressions_count: number | null;
+  fixed_count: number | null;
+}
+
+export interface MonitorHealthResponse {
+  monitor_id: string;
+  org_id: string;
+  target_url: string;
+  enabled: boolean;
+  total_runs: number;
+  successful_runs: number;
+  failed_runs: number;
+  success_rate: number | null;
+  total_new_regressions: number;
+  total_fixed: number;
+  last_run_at_utc: string | null;
+  last_outcome: MonitorRunOutcome | null;
+  recent_runs: MonitorHealthEntry[];
+}
+
+export interface RuleKnowledgeEntry {
+  rule_id: string;
+  severity: SeverityLevel;
+  total_findings: number;
+  audits_affected: number;
+  by_review_status: Record<string, number>;
+  last_seen_at_utc: string | null;
+}
+
+export interface RuleKnowledgeResponse {
+  org_id: string;
+  audits_scanned: number;
+  capped: boolean;
+  rules: RuleKnowledgeEntry[];
+}

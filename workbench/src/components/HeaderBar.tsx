@@ -27,6 +27,8 @@ export interface HeaderBarProps {
   monitorsCount: number;
   monitorsOpen: boolean;
   onToggleMonitors: () => void;
+  opsOpen: boolean;
+  onToggleOps: () => void;
   helpOpen: boolean;
   onToggleHelp: () => void;
   shortcutsTriggerRef: React.RefObject<HTMLButtonElement | null>;
@@ -61,6 +63,8 @@ export function HeaderBar({
   monitorsCount,
   monitorsOpen,
   onToggleMonitors,
+  opsOpen,
+  onToggleOps,
   helpOpen,
   onToggleHelp,
   shortcutsTriggerRef,
@@ -240,6 +244,22 @@ export function HeaderBar({
             }`}
           >
             Monitors ({monitorsCount})
+          </button>
+        ) : null}
+
+        {apiMode === "live" ? (
+          <button
+            type="button"
+            onClick={onToggleOps}
+            aria-expanded={opsOpen}
+            aria-controls="workbench-ops-panel"
+            className={`min-h-[44px] lg:min-h-[32px] px-2.5 py-1 rounded border font-mono text-xs font-semibold transition-colors ${
+              opsOpen
+                ? "border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] text-[var(--accent-verify)]"
+                : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+            }`}
+          >
+            Ops
           </button>
         ) : null}
 

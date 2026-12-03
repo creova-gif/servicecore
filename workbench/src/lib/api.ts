@@ -3,11 +3,14 @@ import type {
   AuditEvent,
   DiffReport,
   DueMonitorsResult,
+  MonitorHealthResponse,
   MonitorRunRecord,
   MonitorRunResult,
   MonitorSchedule,
+  OpsMetricsResponse,
   PublishGitHubResponse,
   ReviewStatus,
+  RuleKnowledgeResponse,
 } from "@/types/audit";
 
 export interface DevTokenResponse {
@@ -506,6 +509,57 @@ export async function deleteAudit(
       token,
     },
   );
+}
+
+/**
+ * Fetch aggregated operational metrics (reliability, effort, cost, recovery)
+ * for the authenticated tenant over a trailing window.
+ */
+export async function fetchOpsMetrics(
+  token: string,
+  days = 30,
+  signal?: AbortSignal,
+): Promise<OpsMetricsResponse> {
+  return requestJson<OpsMetricsResponse>(
+    `/ops/metrics?days=${encodeURIComponent(String(days))}`,
+    {
+      method: "GET",
+      token,
+      signal,
+    },
+  );
+}
+
+/**
+ * Fetch aggregated reliability telemetry for a single monitor.
+ */
+export async function fetchMonitorHealth(
+  monitorId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<MonitorHealthResponse> {
+  return requestJson<MonitorHealthResponse>(
+    `/monitors/${encodeURIComponent(monitorId)}/health`,
+    {
+      method: "GET",
+      token,
+      signal,
+    },
+  );
+}
+
+/**
+ * Fetch the org-scoped rule knowledge layer aggregated across audit history.
+ */
+export async function fetchKnowledgeRules(
+  token: string,
+  signal?: AbortSignal,
+): Promise<RuleKnowledgeResponse> {
+  return requestJson<RuleKnowledgeResponse>("/knowledge/rules", {
+    method: "GET",
+    token,
+    signal,
+  });
 }
 
 /**
