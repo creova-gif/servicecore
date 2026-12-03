@@ -1064,6 +1064,69 @@ def test_knowledge_rules_endpoint_aggregates_across_audits() -> None:
     assert empty_data["rules"] == []
 
 
+def test_ops_metrics_endpoint_aggregates_window() -> None:
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+        scanner=_MockScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers_a = _auth_header("org-a", sub="alice")
+    headers_b = _auth_header("org-b", sub="bob")
+
+    assert client.get("/ops/metrics?days=0", headers=headers_a).status_code == 422
+
+    # One manual audit + one monitor run (which also produces an audit bundle)
+    assert (
+        client.post(
+            "/audits",
+            json={"target_url": "https://example.com"},
+            headers=headers_a,
+        ).status_code
+        == 201
+    )
+    monitor_resp = client.post(
+        "/monitors",
+        json={"target_url": "https://example.com"},
+        headers=headers_a,
+    )
+    assert monitor_resp.status_code == 201
+    monitor_id = monitor_resp.json()["monitor_id"]
+    assert client.post(f"/monitors/{monitor_id}/run", headers=headers_a).status_code == 200
+
+    resp = client.get("/ops/metrics?days=30", headers=headers_a)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["org_id"] == "org-a"
+    assert data["window_days"] == 30
+    assert data["audits_capped"] is False
+    assert data["audits"]["audits_created"] == 2
+    assert data["audits"]["total_findings"] == 2
+    assert data["audits"]["pending_findings"] == 2
+    assert data["audits"]["review_completion_rate"] == 0.0
+    assert data["audits"]["total_scan_duration_ms"] >= 0
+    assert data["audits"]["mean_scan_duration_ms"] is not None
+    assert data["audits"]["total_llm_cost_usd"] > 0
+    assert data["audits"]["mean_llm_cost_per_audit_usd"] is not None
+    assert data["audits"]["total_audit_price_usd"] == pytest.approx(3000.0)
+    assert data["cost_per_audit_usd"] is not None
+    assert data["monitors"]["monitors_total"] == 1
+    assert data["monitors"]["runs_in_window"] == 1
+    assert data["monitors"]["successful_runs"] == 1
+    assert data["monitors"]["failed_runs"] == 0
+    assert data["monitors"]["success_rate"] == 1.0
+
+    # Org-B sees an empty window
+    empty = client.get("/ops/metrics", headers=headers_b)
+    assert empty.status_code == 200
+    empty_data = empty.json()
+    assert empty_data["audits"]["audits_created"] == 0
+    assert empty_data["monitors"]["runs_in_window"] == 0
+    assert empty_data["monitors"]["success_rate"] is None
+    assert empty_data["cost_per_audit_usd"] is None
+
+
 def test_run_due_scheduler_key_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGSCHED", "sched-key-1")
     monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGOTHER", "sched-key-2")

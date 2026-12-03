@@ -6,7 +6,8 @@ import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from statistics import median
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -87,6 +88,7 @@ __all__ = [
     "InMemoryAuditStore",
     "MetricsResponse",
     "MonitorHealthResponse",
+    "OpsMetricsResponse",
     "PublishGitHubRequest",
     "PublishGitHubResponse",
     "RuleKnowledgeResponse",
@@ -297,6 +299,49 @@ class RuleKnowledgeResponse(BaseModel):
     audits_scanned: int = Field(ge=0)
     capped: bool
     rules: list[RuleKnowledgeEntry] = Field(default_factory=list)
+
+
+class OpsAuditMetrics(BaseModel):
+    """Audit-side operational metrics for the requested window."""
+
+    audits_created: int = Field(ge=0)
+    total_findings: int = Field(ge=0)
+    pending_findings: int = Field(ge=0)
+    reviewed_findings: int = Field(ge=0)
+    review_completion_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    total_scan_duration_ms: int = Field(ge=0)
+    mean_scan_duration_ms: float | None = Field(default=None, ge=0.0)
+    total_llm_cost_usd: float = Field(ge=0.0)
+    mean_llm_cost_per_audit_usd: float | None = Field(default=None, ge=0.0)
+    total_audit_price_usd: float = Field(ge=0.0)
+    mean_gross_margin_pct: float | None = None
+
+
+class OpsMonitorMetrics(BaseModel):
+    """Monitor-side reliability and recovery metrics for the requested window."""
+
+    monitors_total: int = Field(ge=0)
+    runs_in_window: int = Field(ge=0)
+    successful_runs: int = Field(ge=0)
+    failed_runs: int = Field(ge=0)
+    success_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    total_new_regressions: int = Field(ge=0)
+    total_fixed: int = Field(ge=0)
+    median_hours_to_resolution: float | None = Field(default=None, ge=0.0)
+    unresolved_regressions: int = Field(ge=0)
+
+
+class OpsMetricsResponse(BaseModel):
+    """Org-scoped operational metrics: reliability, effort, cost, recovery."""
+
+    org_id: str = Field(min_length=1)
+    window_days: int = Field(ge=1)
+    generated_at_utc: datetime
+    audits_capped: bool
+    monitors_capped: bool
+    audits: OpsAuditMetrics
+    monitors: OpsMonitorMetrics
+    cost_per_audit_usd: float | None = Field(default=None, ge=0.0)
 
 
 def _enforce_rate_limit(request: Request, key: str) -> None:
@@ -902,6 +947,164 @@ def create_app(
             audits_scanned=audits_scanned,
             capped=capped,
             rules=rules,
+        )
+
+    @app.get("/ops/metrics", response_model=OpsMetricsResponse)
+    def ops_metrics_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        days: int = Query(default=30, ge=1, le=365),
+    ) -> OpsMetricsResponse:
+        active_store: AuditStore = request.app.state.store
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(days=days)
+
+        page_size = 200
+        max_audits = 2000
+        in_window_audits: list[AuditBundle] = []
+        audits_scanned = 0
+        audits_capped = False
+        offset = 0
+        while audits_scanned < max_audits:
+            page = active_store.list_for_org(
+                tenant.org_id,
+                limit=min(page_size, max_audits - audits_scanned),
+                offset=offset,
+            )
+            if not page:
+                break
+            audits_scanned += len(page)
+            in_window_audits.extend(
+                bundle for bundle in page if bundle.created_at_utc >= cutoff
+            )
+            if len(page) < page_size:
+                break
+            offset += page_size
+            if audits_scanned >= max_audits:
+                audits_capped = True
+
+        audits_created = len(in_window_audits)
+        total_findings = 0
+        pending_findings = 0
+        reviewed_findings = 0
+        total_scan_ms = 0
+        total_llm_cost = 0.0
+        telemetry_audits = 0
+        total_price = 0.0
+        margin_samples: list[float] = []
+        for bundle in in_window_audits:
+            total_findings += len(bundle.findings)
+            review_status = {r.finding_id: r.status for r in bundle.reviews}
+            for finding in bundle.findings:
+                status_label = review_status.get(finding.finding_id, "PENDING")
+                if status_label == "PENDING":
+                    pending_findings += 1
+                else:
+                    reviewed_findings += 1
+            telemetry = bundle.telemetry
+            if telemetry is not None:
+                telemetry_audits += 1
+                total_scan_ms += telemetry.scan_duration_ms
+                total_llm_cost += telemetry.llm_cost_usd
+                total_price += telemetry.audit_price_usd
+                margin_samples.append(telemetry.estimated_gross_margin_pct)
+
+        max_monitors = 500
+        monitors_scanned = 0
+        monitors_capped = False
+        monitor_offset = 0
+        runs_in_window = 0
+        successful_runs = 0
+        total_new_regressions = 0
+        total_fixed = 0
+        resolution_hours: list[float] = []
+        unresolved_regressions = 0
+        while monitors_scanned < max_monitors:
+            monitor_page = active_store.list_monitors_for_org(
+                tenant.org_id,
+                limit=min(page_size, max_monitors - monitors_scanned),
+                offset=monitor_offset,
+            )
+            if not monitor_page:
+                break
+            monitors_scanned += len(monitor_page)
+            for monitor in monitor_page:
+                runs = active_store.list_monitor_runs(
+                    tenant.org_id, monitor.monitor_id, limit=200, offset=0
+                )
+                window_runs = [run for run in runs if run.run_at_utc >= cutoff]
+                if not window_runs:
+                    continue
+                runs_in_window += len(window_runs)
+                successful_runs += sum(
+                    1 for run in window_runs if run.run_outcome == "success"
+                )
+                total_new_regressions += sum(
+                    run.new_regressions_count or 0 for run in window_runs
+                )
+                total_fixed += sum(run.fixed_count or 0 for run in window_runs)
+                open_since: datetime | None = None
+                for run in sorted(window_runs, key=lambda r: r.run_at_utc):
+                    if open_since is not None and (run.fixed_count or 0) > 0:
+                        resolution_hours.append(
+                            (run.run_at_utc - open_since).total_seconds() / 3600.0
+                        )
+                        open_since = None
+                    if (run.new_regressions_count or 0) > 0 and open_since is None:
+                        open_since = run.run_at_utc
+                if open_since is not None:
+                    unresolved_regressions += 1
+            if len(monitor_page) < page_size:
+                break
+            monitor_offset += page_size
+            if monitors_scanned >= max_monitors:
+                monitors_capped = True
+
+        return OpsMetricsResponse(
+            org_id=tenant.org_id,
+            window_days=days,
+            generated_at_utc=now,
+            audits_capped=audits_capped,
+            monitors_capped=monitors_capped,
+            audits=OpsAuditMetrics(
+                audits_created=audits_created,
+                total_findings=total_findings,
+                pending_findings=pending_findings,
+                reviewed_findings=reviewed_findings,
+                review_completion_rate=(
+                    reviewed_findings / total_findings if total_findings else None
+                ),
+                total_scan_duration_ms=total_scan_ms,
+                mean_scan_duration_ms=(
+                    total_scan_ms / telemetry_audits if telemetry_audits else None
+                ),
+                total_llm_cost_usd=total_llm_cost,
+                mean_llm_cost_per_audit_usd=(
+                    total_llm_cost / telemetry_audits if telemetry_audits else None
+                ),
+                total_audit_price_usd=total_price,
+                mean_gross_margin_pct=(
+                    sum(margin_samples) / len(margin_samples) if margin_samples else None
+                ),
+            ),
+            monitors=OpsMonitorMetrics(
+                monitors_total=monitors_scanned,
+                runs_in_window=runs_in_window,
+                successful_runs=successful_runs,
+                failed_runs=runs_in_window - successful_runs,
+                success_rate=(
+                    successful_runs / runs_in_window if runs_in_window else None
+                ),
+                total_new_regressions=total_new_regressions,
+                total_fixed=total_fixed,
+                median_hours_to_resolution=(
+                    float(median(resolution_hours)) if resolution_hours else None
+                ),
+                unresolved_regressions=unresolved_regressions,
+            ),
+            cost_per_audit_usd=(
+                total_llm_cost / audits_created if audits_created else None
+            ),
         )
 
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)
