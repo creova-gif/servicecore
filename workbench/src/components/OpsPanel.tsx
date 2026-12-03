@@ -1,0 +1,355 @@
+"use client";
+
+import React from "react";
+import type {
+  OpsMetricsResponse,
+  RuleKnowledgeResponse,
+  SeverityLevel,
+} from "@/types/audit";
+
+export interface OpsPanelProps {
+  metrics: OpsMetricsResponse | null;
+  rules: RuleKnowledgeResponse | null;
+  days: number;
+  onDaysChange: (days: number) => void;
+  onRefresh: () => void;
+  isLoading: boolean;
+  error: string | null;
+  onClose: () => void;
+}
+
+const SEVERITY_GLYPHS: Record<SeverityLevel, string> = {
+  critical: "◆",
+  serious: "▲",
+  moderate: "■",
+  minor: "◇",
+};
+
+const SEVERITY_COLORS: Record<SeverityLevel, { fg: string; bg: string }> = {
+  critical: { fg: "var(--accent-critical)", bg: "var(--accent-critical-tint)" },
+  serious: { fg: "var(--accent-warn)", bg: "var(--accent-warn-tint)" },
+  moderate: { fg: "var(--accent-info)", bg: "var(--accent-info-tint)" },
+  minor: { fg: "var(--ink-muted)", bg: "var(--bg-subtle)" },
+};
+
+const WINDOW_OPTIONS = [7, 30, 90] as const;
+
+function formatUsd(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  return `$${value.toFixed(value < 1 ? 4 : 2)}`;
+}
+
+function formatPct(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function formatDurationMs(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  if (value >= 60_000) {
+    return `${(value / 60_000).toFixed(1)}m`;
+  }
+  return `${Math.round(value)}ms`;
+}
+
+function formatHours(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  if (value >= 48) {
+    return `${(value / 24).toFixed(1)}d`;
+  }
+  return `${value.toFixed(1)}h`;
+}
+
+function formatTimestamp(iso: string | null): string {
+  if (!iso) {
+    return "—";
+  }
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) {
+    return iso;
+  }
+  return new Date(parsed).toISOString().replace("T", " ").slice(0, 16) + "Z";
+}
+
+function MetricCard({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+}) {
+  return (
+    <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
+      <dt className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]">
+        {label}
+      </dt>
+      <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--ink-primary)]">
+        {value}
+      </dd>
+      {hint ? (
+        <dd className="mt-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+          {hint}
+        </dd>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Operational Intelligence panel: org-scoped metrics window (audit effort,
+ * monitor reliability, cost) plus the accumulated rule knowledge layer.
+ */
+export function OpsPanel({
+  metrics,
+  rules,
+  days,
+  onDaysChange,
+  onRefresh,
+  isLoading,
+  error,
+  onClose,
+}: OpsPanelProps) {
+  const audits = metrics?.audits ?? null;
+  const monitors = metrics?.monitors ?? null;
+
+  return (
+    <section
+      id="workbench-ops-panel"
+      aria-label="Operational intelligence"
+      className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xs font-mono font-semibold uppercase tracking-wide text-[var(--ink-primary)]">
+            Operational Intelligence
+          </h2>
+          <p className="text-[11px] font-mono text-[var(--ink-muted)]">
+            {metrics
+              ? `Last ${metrics.window_days}d · generated ${formatTimestamp(metrics.generated_at_utc)}`
+              : "Aggregated audit & monitor telemetry"}
+            {metrics && (metrics.audits_capped || metrics.monitors_capped)
+              ? " · scan window capped"
+              : ""}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <div
+            className="flex items-center gap-1"
+            role="group"
+            aria-label="Metrics window"
+          >
+            {WINDOW_OPTIONS.map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => onDaysChange(option)}
+                aria-pressed={days === option}
+                className={`min-h-[44px] lg:min-h-[28px] px-2.5 rounded border font-mono text-[11px] font-semibold ${
+                  days === option
+                    ? "border-[var(--accent-verify)] bg-[var(--accent-verify-tint)] text-[var(--accent-verify)]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+                }`}
+              >
+                {option}d
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={isLoading}
+            className="min-h-[44px] lg:min-h-[28px] px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+          >
+            {isLoading ? "Loading..." : "Refresh"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[44px] lg:min-h-[28px] px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <div
+          role="alert"
+          className="rounded border border-[var(--accent-critical)] bg-[var(--accent-critical-tint)] px-3 py-2 font-mono text-xs text-[var(--accent-critical)]"
+        >
+          {error}
+        </div>
+      ) : null}
+
+      {isLoading && !metrics ? (
+        <p className="font-mono text-xs text-[var(--ink-muted)]">Loading metrics…</p>
+      ) : null}
+
+      {audits ? (
+        <div>
+          <h3 className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+            Audit Operations — effort &amp; cost
+          </h3>
+          <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            <MetricCard label="Audits" value={String(audits.audits_created)} />
+            <MetricCard
+              label="Findings"
+              value={String(audits.total_findings)}
+              hint={`${audits.pending_findings} pending · ${audits.reviewed_findings} reviewed`}
+            />
+            <MetricCard
+              label="Review completion"
+              value={formatPct(audits.review_completion_rate)}
+            />
+            <MetricCard
+              label="Mean scan"
+              value={formatDurationMs(audits.mean_scan_duration_ms)}
+            />
+            <MetricCard
+              label="LLM cost"
+              value={formatUsd(audits.total_llm_cost_usd)}
+              hint={`mean ${formatUsd(audits.mean_llm_cost_per_audit_usd)}/audit`}
+            />
+            <MetricCard
+              label="Audit revenue"
+              value={formatUsd(audits.total_audit_price_usd)}
+            />
+            <MetricCard
+              label="Gross margin"
+              value={
+                audits.mean_gross_margin_pct === null
+                  ? "—"
+                  : `${audits.mean_gross_margin_pct.toFixed(1)}%`
+              }
+            />
+            <MetricCard
+              label="Cost / audit"
+              value={formatUsd(metrics?.cost_per_audit_usd)}
+            />
+          </dl>
+        </div>
+      ) : null}
+
+      {monitors ? (
+        <div>
+          <h3 className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+            Monitor Reliability — service health
+          </h3>
+          <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            <MetricCard
+              label="Monitors"
+              value={String(monitors.monitors_total)}
+            />
+            <MetricCard
+              label="Runs"
+              value={String(monitors.runs_in_window)}
+              hint={`${monitors.successful_runs} ok · ${monitors.failed_runs} failed`}
+            />
+            <MetricCard
+              label="Success rate"
+              value={formatPct(monitors.success_rate)}
+            />
+            <MetricCard
+              label="Regressions"
+              value={String(monitors.total_new_regressions)}
+              hint={`${monitors.total_fixed} fixed`}
+            />
+            <MetricCard
+              label="Median time to fix"
+              value={formatHours(monitors.median_hours_to_resolution)}
+              hint="approximate"
+            />
+            <MetricCard
+              label="Unresolved"
+              value={String(monitors.unresolved_regressions)}
+              hint="open regression episodes"
+            />
+          </dl>
+        </div>
+      ) : null}
+
+      {rules ? (
+        <div>
+          <h3 className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+            Service Knowledge — rules ({rules.audits_scanned} audits
+            {rules.capped ? ", capped" : ""})
+          </h3>
+          {rules.rules.length === 0 ? (
+            <p className="font-mono text-xs text-[var(--ink-muted)]">
+              No rule knowledge yet — run audits to accumulate detection
+              history.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="border-b-2 border-[var(--ink-primary)] text-left text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]">
+                    <th className="py-2 pr-3">Rule</th>
+                    <th className="py-2 pr-3">Severity</th>
+                    <th className="py-2 pr-3 text-right">Findings</th>
+                    <th className="py-2 pr-3 text-right">Audits</th>
+                    <th className="py-2 pr-3">Review mix</th>
+                    <th className="py-2 text-right">Last seen</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rules.rules.map((rule) => {
+                    const colors = SEVERITY_COLORS[rule.severity];
+                    const reviewMix = Object.entries(rule.by_review_status)
+                      .map(([status, count]) => `${status} ${count}`)
+                      .join(" · ");
+                    return (
+                      <tr
+                        key={`${rule.rule_id}:${rule.severity}`}
+                        className="border-b border-[var(--border-hairline)]"
+                      >
+                        <td className="py-2 pr-3 font-semibold text-[var(--ink-primary)]">
+                          {rule.rule_id}
+                        </td>
+                        <td className="py-2 pr-3">
+                          <span
+                            className="inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                            style={{
+                              color: colors.fg,
+                              backgroundColor: colors.bg,
+                              borderColor: colors.fg,
+                            }}
+                          >
+                            {SEVERITY_GLYPHS[rule.severity]}{" "}
+                            {rule.severity.toUpperCase()}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums">
+                          {rule.total_findings}
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums">
+                          {rule.audits_affected}
+                        </td>
+                        <td className="py-2 pr-3 text-[var(--ink-soft)]">
+                          {reviewMix || "—"}
+                        </td>
+                        <td className="py-2 text-right text-[var(--ink-muted)]">
+                          {formatTimestamp(rule.last_seen_at_utc)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </section>
+  );
+}

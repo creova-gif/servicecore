@@ -17,6 +17,8 @@ import {
   fetchAudits,
   fetchMonitorRuns,
   fetchMonitors,
+  fetchOpsMetrics,
+  fetchKnowledgeRules,
   patchFindingReview,
   publishAuditToGitHub,
   runDueMonitors,
@@ -38,14 +40,17 @@ import type {
   FindingReview,
   MonitorRunRecord,
   MonitorSchedule,
+  OpsMetricsResponse,
   PublishedIssue,
   RemediationPatch,
+  RuleKnowledgeResponse,
   SeverityLevel,
   WorkbenchViewState,
 } from "@/types/audit";
 import { DecisionCanvas } from "@/components/DecisionCanvas";
 import { HeaderBar } from "@/components/HeaderBar";
 import { MonitorsPanel } from "@/components/MonitorsPanel";
+import { OpsPanel } from "@/components/OpsPanel";
 import { QueuePanel, type QueueFilter } from "@/components/QueuePanel";
 
 export interface WorkbenchLayoutProps {
@@ -165,6 +170,13 @@ export function WorkbenchLayout({
   const [latestMonitorRuns, setLatestMonitorRuns] = useState<
     Record<string, MonitorRunRecord>
   >({});
+  const [opsOpen, setOpsOpen] = useState(false);
+  const [opsDays, setOpsDays] = useState(30);
+  const [opsRefreshTick, setOpsRefreshTick] = useState(0);
+  const [opsMetrics, setOpsMetrics] = useState<OpsMetricsResponse | null>(null);
+  const [opsRules, setOpsRules] = useState<RuleKnowledgeResponse | null>(null);
+  const [opsLoading, setOpsLoading] = useState(false);
+  const [opsError, setOpsError] = useState<string | null>(null);
 
   const [reviews, setReviews] = useState<FindingReview[]>(() =>
     buildInitialReviews(initialBundle),
@@ -354,6 +366,34 @@ export function WorkbenchLayout({
       controller.abort();
     };
   }, [loadBundle, refreshLatestMonitorRuns]);
+
+  useEffect(() => {
+    if (apiMode !== "live" || !authToken || !opsOpen) {
+      return;
+    }
+    const controller = new AbortController();
+    setOpsLoading(true);
+    setOpsError(null);
+    Promise.all([
+      fetchOpsMetrics(authToken, opsDays, controller.signal),
+      fetchKnowledgeRules(authToken, controller.signal),
+    ])
+      .then(([metrics, rules]) => {
+        setOpsMetrics(metrics);
+        setOpsRules(rules);
+      })
+      .catch((err: unknown) => {
+        setOpsError(
+          err instanceof Error ? err.message : "Failed to load ops metrics",
+        );
+      })
+      .finally(() => {
+        setOpsLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [apiMode, authToken, opsOpen, opsDays, opsRefreshTick]);
 
   const reviewById = useMemo(
     () => new Map(reviews.map((r) => [r.finding_id, r])),
@@ -1564,6 +1604,8 @@ export function WorkbenchLayout({
         monitorsCount={monitors.length}
         monitorsOpen={monitorsOpen}
         onToggleMonitors={() => setMonitorsOpen((prev) => !prev)}
+        opsOpen={opsOpen}
+        onToggleOps={() => setOpsOpen((prev) => !prev)}
         helpOpen={helpOpen}
         onToggleHelp={() => setHelpOpen((prev) => !prev)}
         shortcutsTriggerRef={shortcutsTriggerRef}
@@ -1703,6 +1745,20 @@ export function WorkbenchLayout({
               }}
               onClose={() => setMonitorsOpen(false)}
             />
+          ) : null}
+          {apiMode === "live" && opsOpen ? (
+            <div className="px-4 lg:px-6 pt-4">
+              <OpsPanel
+                metrics={opsMetrics}
+                rules={opsRules}
+                days={opsDays}
+                onDaysChange={setOpsDays}
+                onRefresh={() => setOpsRefreshTick((tick) => tick + 1)}
+                isLoading={opsLoading}
+                error={opsError}
+                onClose={() => setOpsOpen(false)}
+              />
+            </div>
           ) : null}
           <DecisionCanvas
             viewState={viewState}
