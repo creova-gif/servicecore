@@ -150,7 +150,7 @@ gcloud scheduler jobs create http servicecore-run-due-org-prod \
 
 - The sweep is **synchronous** — each due monitor runs a full scan inside the request. Cloud Scheduler's default 3-minute attempt deadline and Cloud Run's 300s request timeout bound how many monitors one invocation can complete; keep `max_runs` sized so a sweep fits comfortably inside the deadline, and rely on `truncated`/`remaining_due` plus the next scheduled tick to drain backlog.
 - On Cloud Run, `SERVICECORE_DB_PATH` **must** point at a mounted persistent volume (e.g. Cloud Storage FUSE or a PVC-equivalent); a per-instance ephemeral filesystem means every trigger sees an empty store and re-runs every monitor. SQLite-on-FUSE has known WAL caveats — prefer a single instance or verify your filesystem supports WAL before enabling the HTTP trigger there.
-- Concurrent triggers are safe at the store level (SQLite WAL + per-monitor isolation), but duplicate in-flight runs of the *same* monitor are not fenced — run-claim fencing is tracked in TODOS.md.
+- Concurrent triggers are fenced per monitor: `execute_monitor_run` takes an atomic run claim (`monitor_run_claims` table; single-statement upsert guarded by a 600s expiry) before scanning, so overlapping scheduler retries, duplicate deliveries, or a manual `POST /monitors/{id}/run` racing the sweep skip with `monitor run already in progress` instead of double-scanning or double-alerting. Claims self-heal after 600s if a run is killed mid-flight; release is token-checked so a stale owner cannot free a newer claim.
 
 ### Audit Retention (`servicecore prune-audits`)
 

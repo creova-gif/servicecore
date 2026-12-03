@@ -419,7 +419,62 @@ def _notify_run_failure(
     )
 
 
+_RUN_CLAIM_TTL_SECONDS = 600.0
+
+
 def execute_monitor_run(
+    store: AuditStore,
+    monitor: MonitorSchedule,
+    *,
+    scanner: ScannerBackend | None = None,
+    synthesizer: ClaudeSynthesizer | None = None,
+    now: datetime | None = None,
+    webhook_url: str | None = None,
+    webhook_secret: str | None = None,
+    client: httpx.Client | None = None,
+    propagate_errors: bool = False,
+    alert_retry_delays: tuple[float, ...] = _ALERT_RETRY_DELAYS,
+) -> MonitorRunResult:
+    """Claim exclusive run rights, then execute one monitor run end-to-end.
+
+    Fencing (T1): only one ``execute_monitor_run`` per monitor may be in
+    flight — scheduler retries overlapping a manual run (or a duplicate
+    Cloud Scheduler delivery) get a skipped result instead of a duplicate
+    audit, double baseline write, or double alert. Claims carry a TTL so an
+    orphaned claim from a killed run self-heals.
+    """
+    claim_token = f"claim-{uuid.uuid4().hex[:12]}"
+    if not store.try_claim_monitor_run(
+        monitor.org_id,
+        monitor.monitor_id,
+        claim_token=claim_token,
+        ttl_seconds=_RUN_CLAIM_TTL_SECONDS,
+        now=now,
+    ):
+        return MonitorRunResult(
+            monitor=monitor,
+            error="monitor run already in progress",
+        )
+    try:
+        return _execute_monitor_run_inner(
+            store,
+            monitor,
+            scanner=scanner,
+            synthesizer=synthesizer,
+            now=now,
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+            client=client,
+            propagate_errors=propagate_errors,
+            alert_retry_delays=alert_retry_delays,
+        )
+    finally:
+        store.release_monitor_run_claim(
+            monitor.org_id, monitor.monitor_id, claim_token=claim_token
+        )
+
+
+def _execute_monitor_run_inner(
     store: AuditStore,
     monitor: MonitorSchedule,
     *,

@@ -86,6 +86,29 @@ class AuditStore(Protocol):
         """Tombstone monitor_runs rows whose audit_id was pruned; return count."""
         ...
 
+    def try_claim_monitor_run(
+        self,
+        org_id: str,
+        monitor_id: str,
+        *,
+        claim_token: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
+    ) -> bool:
+        """Atomically claim exclusive run rights for a monitor; True if acquired.
+
+        A claim expires ``ttl_seconds`` after ``now`` so orphaned claims from
+        crashed/killed runs self-heal. Only one claim per (org_id, monitor_id)
+        may be active at a time across processes sharing the store.
+        """
+        ...
+
+    def release_monitor_run_claim(
+        self, org_id: str, monitor_id: str, *, claim_token: str
+    ) -> bool:
+        """Release a run claim iff ``claim_token`` still owns it; True if released."""
+        ...
+
     def get_event_by_id(self, event_id: str) -> AuditEvent | None:
         """Fetch an AuditEvent by globally-unique event_id (ops replay), or None."""
         ...
@@ -113,6 +136,7 @@ class InMemoryAuditStore:
         self._bundles: dict[tuple[str, str], AuditBundle] = {}
         self._monitors: dict[tuple[str, str], MonitorSchedule] = {}
         self._monitor_runs: dict[tuple[str, str], MonitorRunRecord] = {}
+        self._run_claims: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._events: dict[tuple[str, str], list[AuditEvent]] = {}
 
     def save(self, bundle: AuditBundle) -> None:
@@ -211,6 +235,37 @@ class InMemoryAuditStore:
                     record.pruned = True
                     marked += 1
             return marked
+
+    def try_claim_monitor_run(
+        self,
+        org_id: str,
+        monitor_id: str,
+        *,
+        claim_token: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
+    ) -> bool:
+        reference = now or datetime.now(UTC)
+        expires_at = reference.timestamp() + ttl_seconds
+        with self._lock:
+            existing = self._run_claims.get((org_id, monitor_id))
+            if existing is not None and existing[1].timestamp() > reference.timestamp():
+                return False
+            self._run_claims[(org_id, monitor_id)] = (
+                claim_token,
+                datetime.fromtimestamp(expires_at, tz=UTC),
+            )
+            return True
+
+    def release_monitor_run_claim(
+        self, org_id: str, monitor_id: str, *, claim_token: str
+    ) -> bool:
+        with self._lock:
+            existing = self._run_claims.get((org_id, monitor_id))
+            if existing is None or existing[0] != claim_token:
+                return False
+            del self._run_claims[(org_id, monitor_id)]
+            return True
 
     def get_event_by_id(self, event_id: str) -> AuditEvent | None:
         with self._lock:
@@ -351,6 +406,18 @@ class SQLiteAuditStore:
                         """
                         CREATE INDEX IF NOT EXISTS idx_monitor_runs_org_monitor_runat
                         ON monitor_runs (org_id, monitor_id, run_at_utc)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS monitor_run_claims (
+                            org_id TEXT NOT NULL,
+                            monitor_id TEXT NOT NULL,
+                            claim_token TEXT NOT NULL,
+                            claimed_at_utc TEXT NOT NULL,
+                            expires_at_utc TEXT NOT NULL,
+                            PRIMARY KEY (org_id, monitor_id)
+                        )
                         """
                     )
             finally:
@@ -629,6 +696,70 @@ class SQLiteAuditStore:
                         (org_id, audit_id),
                     )
                     return cursor.rowcount
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def try_claim_monitor_run(
+        self,
+        org_id: str,
+        monitor_id: str,
+        *,
+        claim_token: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
+    ) -> bool:
+        """Atomically claim exclusive run rights; single-statement upsert guarded by expiry."""
+        reference = _ensure_utc(now) if now is not None else datetime.now(UTC)
+        now_iso = reference.isoformat()
+        expires_at = datetime.fromtimestamp(
+            reference.timestamp() + ttl_seconds, tz=UTC
+        ).isoformat()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO monitor_run_claims (
+                            org_id, monitor_id, claim_token,
+                            claimed_at_utc, expires_at_utc
+                        )
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(org_id, monitor_id) DO UPDATE SET
+                            claim_token = excluded.claim_token,
+                            claimed_at_utc = excluded.claimed_at_utc,
+                            expires_at_utc = excluded.expires_at_utc
+                        WHERE monitor_run_claims.expires_at_utc <= ?
+                        """,
+                        (
+                            org_id,
+                            monitor_id,
+                            claim_token,
+                            now_iso,
+                            expires_at,
+                            now_iso,
+                        ),
+                    )
+                    return cursor.rowcount == 1
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def release_monitor_run_claim(
+        self, org_id: str, monitor_id: str, *, claim_token: str
+    ) -> bool:
+        """Release a run claim iff claim_token still owns it."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        """
+                        DELETE FROM monitor_run_claims
+                        WHERE org_id = ? AND monitor_id = ? AND claim_token = ?
+                        """,
+                        (org_id, monitor_id, claim_token),
+                    )
+                    return cursor.rowcount > 0
             finally:
                 self._close_if_ephemeral(conn)
 
