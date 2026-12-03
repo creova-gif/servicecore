@@ -3,6 +3,8 @@
 import React from "react";
 import type {
   AuditEvent,
+  AuditImpactResponse,
+  CrawlGraph,
   DiffReport,
   FindingEvidence,
   FindingReview,
@@ -71,6 +73,8 @@ export interface DecisionCanvasProps {
   onCancelEdit: () => void;
   editorRef: React.RefObject<HTMLTextAreaElement | null>;
   auditEvents: AuditEvent[];
+  auditGraph: CrawlGraph | null;
+  auditImpact: AuditImpactResponse | null;
 }
 
 function splitDiffLines(snippet: string | null): string[] {
@@ -140,6 +144,8 @@ export function DecisionCanvas({
   onCancelEdit,
   editorRef,
   auditEvents,
+  auditGraph,
+  auditImpact,
 }: DecisionCanvasProps) {
   const renderCanvasBody = () => {
     switch (viewState) {
@@ -728,6 +734,100 @@ export function DecisionCanvas({
         </div>
       ) : null}
       {renderCanvasBody()}
+      {auditGraph || auditImpact ? (
+        <div className="px-4 lg:px-6 pb-6">
+          <details className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded">
+            <summary className="cursor-pointer select-none px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-[var(--ink-primary)] bg-[var(--bg-subtle)] hover:opacity-90">
+              Crawl Graph &amp; Rule Impact
+            </summary>
+            <div className="p-4 space-y-4">
+              {auditGraph ? (
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--ink-muted)]">
+                    <span className="font-semibold text-[var(--ink-primary)]">
+                      {auditGraph.nodes.length} nodes
+                    </span>
+                    <span>·</span>
+                    <span>{auditGraph.edges.length} edges</span>
+                    <span>·</span>
+                    <span>
+                      {auditGraph.nodes.filter((n) => n.scanned).length}{" "}
+                      scanned
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {auditGraph.nodes.filter((n) => !n.scanned).length} beyond
+                      crawl bounds
+                    </span>
+                  </div>
+                  <ul className="mt-2 max-h-40 overflow-y-auto divide-y divide-[var(--border-hairline)] text-[11px] font-mono">
+                    {auditGraph.nodes.map((node) => (
+                      <li
+                        key={node.url}
+                        className="py-1 flex items-baseline justify-between gap-3"
+                      >
+                        <span className="truncate text-[var(--ink-primary)]">
+                          {node.url}
+                        </span>
+                        <span className="shrink-0 text-[var(--ink-muted)]">
+                          {node.kind}
+                          {node.scanned ? "" : " · not scanned"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {auditImpact && auditImpact.rules.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[480px] border-collapse font-mono text-xs">
+                    <thead>
+                      <tr className="border-b-2 border-[var(--ink-primary)] text-left text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]">
+                        <th className="py-2 pr-3">Rule</th>
+                        <th className="py-2 pr-3 text-right">Findings</th>
+                        <th className="py-2 pr-3 text-right">Components</th>
+                        <th className="py-2 pr-3 text-right">Pages</th>
+                        <th className="py-2 text-right">Worst severity</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {auditImpact.rules.map((rule) => {
+                        const meta = getSeverityMeta(rule.worst_severity);
+                        return (
+                          <tr
+                            key={rule.rule_id}
+                            className="border-b border-[var(--border-hairline)]"
+                          >
+                            <td className="py-2 pr-3 font-semibold text-[var(--ink-primary)]">
+                              {rule.rule_id}
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums">
+                              {rule.findings}
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums">
+                              {rule.components}
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums">
+                              {rule.pages}
+                            </td>
+                            <td className="py-2 text-right">
+                              <span
+                                className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold ${meta.className}`}
+                              >
+                                {meta.label}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </div>
+          </details>
+        </div>
+      ) : null}
       {auditEvents.length > 0 ? (
         <div className="px-4 lg:px-6 pb-6">
           <details className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded">

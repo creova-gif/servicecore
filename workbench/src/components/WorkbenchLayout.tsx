@@ -14,7 +14,10 @@ import {
   exportAuditSarif,
   fetchAuditDiff,
   fetchAuditEvents,
+  fetchAuditGraph,
+  fetchAuditImpact,
   fetchAudits,
+  fetchComponentRegistry,
   fetchIncidents,
   fetchMonitorHealth,
   fetchMonitorRuns,
@@ -39,6 +42,9 @@ import { useAuditKeyboardShortcuts } from "@/hooks/useAuditKeyboardShortcuts";
 import type {
   AuditBundle,
   AuditEvent,
+  AuditImpactResponse,
+  ComponentRegistryResponse,
+  CrawlGraph,
   DiffReport,
   FindingEvidence,
   FindingReview,
@@ -190,6 +196,12 @@ export function WorkbenchLayout({
     useState<IncidentListResponse | null>(null);
   const [opsPlaybooks, setOpsPlaybooks] = useState<Playbook[] | null>(null);
   const [opsOutcomes, setOpsOutcomes] = useState<PlaybookOutcome[] | null>(null);
+  const [opsComponents, setOpsComponents] =
+    useState<ComponentRegistryResponse | null>(null);
+  const [auditGraph, setAuditGraph] = useState<CrawlGraph | null>(null);
+  const [auditImpact, setAuditImpact] = useState<AuditImpactResponse | null>(
+    null,
+  );
   const [opsLoading, setOpsLoading] = useState(false);
   const [opsError, setOpsError] = useState<string | null>(null);
 
@@ -318,6 +330,8 @@ export function WorkbenchLayout({
     setPublishError(null);
     setApiError(null);
     setAuditEvents([]);
+    setAuditGraph(null);
+    setAuditImpact(null);
   }, []);
 
   const refreshAuditEvents = useCallback(
@@ -330,6 +344,16 @@ export function WorkbenchLayout({
         setAuditEvents(events);
       } catch {
         // Non-fatal: audit trail fetch failures should not block triage or export.
+      }
+      try {
+        const [graph, impact] = await Promise.all([
+          fetchAuditGraph(auditId, token, signal),
+          fetchAuditImpact(auditId, token, signal),
+        ]);
+        setAuditGraph(graph);
+        setAuditImpact(impact);
+      } catch {
+        // Non-fatal: audits predating ADR-004 persistence have no graph.
       }
     },
     [],
@@ -395,13 +419,15 @@ export function WorkbenchLayout({
       fetchIncidents(authToken, opsDays, controller.signal),
       fetchPlaybooks(authToken, controller.signal),
       fetchPlaybookOutcomes(authToken, undefined, controller.signal),
+      fetchComponentRegistry(authToken, controller.signal),
     ])
-      .then(([metrics, rules, incidents, playbooks, outcomes]) => {
+      .then(([metrics, rules, incidents, playbooks, outcomes, components]) => {
         setOpsMetrics(metrics);
         setOpsRules(rules);
         setOpsIncidents(incidents);
         setOpsPlaybooks(playbooks);
         setOpsOutcomes(outcomes);
+        setOpsComponents(components);
       })
       .catch((err: unknown) => {
         setOpsError(
@@ -1810,6 +1836,7 @@ export function WorkbenchLayout({
                 metrics={opsMetrics}
                 rules={opsRules}
                 incidents={opsIncidents}
+                components={opsComponents}
                 playbooks={opsPlaybooks}
                 outcomes={opsOutcomes}
                 days={opsDays}
@@ -1900,6 +1927,8 @@ export function WorkbenchLayout({
             onCancelEdit={() => setIsEditing(false)}
             editorRef={editorRef}
             auditEvents={auditEvents}
+            auditGraph={auditGraph}
+            auditImpact={auditImpact}
           />
         </main>
       </div>
