@@ -66,7 +66,9 @@ from servicecore.schemas import (
     MonitorRunRecord,
     MonitorRunResult,
     MonitorSchedule,
+    RunOutcome,
     ScannerError,
+    SeverityLevel,
     SSRFBlockedError,
     UnsignedFindingError,
 )
@@ -84,8 +86,10 @@ __all__ = [
     "HealthcheckResponse",
     "InMemoryAuditStore",
     "MetricsResponse",
+    "MonitorHealthResponse",
     "PublishGitHubRequest",
     "PublishGitHubResponse",
+    "RuleKnowledgeResponse",
     "RunDueMonitorsRequest",
     "SQLiteAuditStore",
     "TenantContext",
@@ -244,6 +248,55 @@ class DevTokenResponse(BaseModel):
 
     token: str = Field(min_length=1)
     org_id: str = Field(min_length=1)
+
+
+class MonitorHealthEntry(BaseModel):
+    """Single monitor run summary inside a health aggregate."""
+
+    run_id: str = Field(min_length=1)
+    audit_id: str | None = None
+    run_at_utc: datetime
+    run_outcome: RunOutcome
+    new_regressions_count: int | None = Field(default=None, ge=0)
+    fixed_count: int | None = Field(default=None, ge=0)
+
+
+class MonitorHealthResponse(BaseModel):
+    """Aggregated reliability and regression telemetry for one monitor."""
+
+    monitor_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    target_url: str = Field(min_length=1)
+    enabled: bool
+    total_runs: int = Field(ge=0)
+    successful_runs: int = Field(ge=0)
+    failed_runs: int = Field(ge=0)
+    success_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    total_new_regressions: int = Field(ge=0)
+    total_fixed: int = Field(ge=0)
+    last_run_at_utc: datetime | None = None
+    last_outcome: RunOutcome | None = None
+    recent_runs: list[MonitorHealthEntry] = Field(default_factory=list)
+
+
+class RuleKnowledgeEntry(BaseModel):
+    """Per-rule detection and human-review knowledge aggregated across audits."""
+
+    rule_id: str = Field(min_length=1)
+    severity: SeverityLevel
+    total_findings: int = Field(ge=0)
+    audits_affected: int = Field(ge=0)
+    by_review_status: dict[str, int] = Field(default_factory=dict)
+    last_seen_at_utc: datetime | None = None
+
+
+class RuleKnowledgeResponse(BaseModel):
+    """Org-scoped service knowledge layer derived from audit history."""
+
+    org_id: str = Field(min_length=1)
+    audits_scanned: int = Field(ge=0)
+    capped: bool
+    rules: list[RuleKnowledgeEntry] = Field(default_factory=list)
 
 
 def _enforce_rate_limit(request: Request, key: str) -> None:
@@ -747,6 +800,108 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Monitor not found")
         return active_store.list_monitor_runs(
             tenant.org_id, monitor_id, limit=limit, offset=offset
+        )
+
+    @app.get("/monitors/{monitor_id}/health", response_model=MonitorHealthResponse)
+    def monitor_health_endpoint(
+        monitor_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> MonitorHealthResponse:
+        active_store: AuditStore = request.app.state.store
+        monitor = active_store.get_monitor(tenant.org_id, monitor_id)
+        if monitor is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Monitor not found")
+        runs = active_store.list_monitor_runs(tenant.org_id, monitor_id, limit=200, offset=0)
+        successful = sum(1 for run in runs if run.run_outcome == "success")
+        latest = max(runs, key=lambda run: run.run_at_utc, default=None)
+        return MonitorHealthResponse(
+            monitor_id=monitor.monitor_id,
+            org_id=monitor.org_id,
+            target_url=monitor.target_url,
+            enabled=monitor.enabled,
+            total_runs=len(runs),
+            successful_runs=successful,
+            failed_runs=len(runs) - successful,
+            success_rate=(successful / len(runs)) if runs else None,
+            total_new_regressions=sum(run.new_regressions_count or 0 for run in runs),
+            total_fixed=sum(run.fixed_count or 0 for run in runs),
+            last_run_at_utc=latest.run_at_utc if latest else None,
+            last_outcome=latest.run_outcome if latest else None,
+            recent_runs=[
+                MonitorHealthEntry(
+                    run_id=run.run_id,
+                    audit_id=run.audit_id,
+                    run_at_utc=run.run_at_utc,
+                    run_outcome=run.run_outcome,
+                    new_regressions_count=run.new_regressions_count,
+                    fixed_count=run.fixed_count,
+                )
+                for run in runs[:20]
+            ],
+        )
+
+    @app.get("/knowledge/rules", response_model=RuleKnowledgeResponse)
+    def knowledge_rules_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> RuleKnowledgeResponse:
+        active_store: AuditStore = request.app.state.store
+        page_size = 200
+        max_audits = 2000
+        aggregates: dict[tuple[str, SeverityLevel], dict[str, Any]] = {}
+        audits_scanned = 0
+        capped = False
+        offset = 0
+        while audits_scanned < max_audits:
+            page = active_store.list_for_org(
+                tenant.org_id, limit=min(page_size, max_audits - audits_scanned), offset=offset
+            )
+            if not page:
+                break
+            audits_scanned += len(page)
+            for bundle in page:
+                review_status_by_finding = {r.finding_id: r.status for r in bundle.reviews}
+                for finding in bundle.findings:
+                    key = (finding.rule_id, finding.severity)
+                    entry = aggregates.setdefault(
+                        key,
+                        {
+                            "total_findings": 0,
+                            "audit_ids": set(),
+                            "by_review_status": {},
+                            "last_seen_at_utc": None,
+                        },
+                    )
+                    entry["total_findings"] += 1
+                    entry["audit_ids"].add(bundle.audit_id)
+                    status_label = review_status_by_finding.get(finding.finding_id, "UNREVIEWED")
+                    counts = entry["by_review_status"]
+                    counts[status_label] = counts.get(status_label, 0) + 1
+                    seen_at = bundle.created_at_utc
+                    if entry["last_seen_at_utc"] is None or seen_at > entry["last_seen_at_utc"]:
+                        entry["last_seen_at_utc"] = seen_at
+            if len(page) < page_size:
+                break
+            offset += page_size
+            if audits_scanned >= max_audits:
+                capped = True
+        rules = [
+            RuleKnowledgeEntry(
+                rule_id=rule_id,
+                severity=severity,
+                total_findings=int(entry["total_findings"]),
+                audits_affected=len(entry["audit_ids"]),
+                by_review_status=dict(entry["by_review_status"]),
+                last_seen_at_utc=entry["last_seen_at_utc"],
+            )
+            for (rule_id, severity), entry in sorted(aggregates.items())
+        ]
+        return RuleKnowledgeResponse(
+            org_id=tenant.org_id,
+            audits_scanned=audits_scanned,
+            capped=capped,
+            rules=rules,
         )
 
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)

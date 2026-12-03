@@ -935,6 +935,135 @@ def test_get_monitor_runs_endpoint_pagination_and_scoping() -> None:
     assert empty.json() == []
 
 
+def test_monitor_health_endpoint_aggregates_runs_and_scopes() -> None:
+    class _TwoPhaseScanner:
+        def __init__(self) -> None:
+            self.call_count = 0
+
+        def scan(self, target: str) -> list[FindingEvidence]:
+            self.call_count += 1
+            if self.call_count == 1:
+                return [
+                    FindingEvidence(
+                        finding_id="f-old",
+                        source="axe-core",
+                        rule_id="image-alt",
+                        severity="critical",
+                        wcag_criterion="WCAG 2.1 SC 1.1.1",
+                        aoda_section="AODA IASR s.14(4)",
+                        target_url=target,
+                        target_selector="img.a",
+                        raw_snippet='<img class="a">',
+                        component_fingerprint="fp-old",
+                        raw_scanner_sha256="a" * 64,
+                        description="old finding",
+                    )
+                ]
+            return [
+                FindingEvidence(
+                    finding_id="f-new",
+                    source="axe-core",
+                    rule_id="button-name",
+                    severity="serious",
+                    wcag_criterion="WCAG 2.1 SC 4.1.2",
+                    aoda_section="AODA IASR s.14(4)",
+                    target_url=target,
+                    target_selector="button.b",
+                    raw_snippet='<button class="b"></button>',
+                    component_fingerprint="fp-new",
+                    raw_scanner_sha256="b" * 64,
+                    description="new finding",
+                )
+            ]
+
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        stripe_webhook_secret=_STRIPE_SECRET,
+        scanner=_TwoPhaseScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers_a = _auth_header("org-a", sub="alice")
+    headers_b = _auth_header("org-b", sub="bob")
+
+    assert client.get("/monitors/mon-nope/health", headers=headers_a).status_code == 404
+
+    create_resp = client.post(
+        "/monitors",
+        json={"target_url": "https://example.com"},
+        headers=headers_a,
+    )
+    assert create_resp.status_code == 201
+    monitor_id = create_resp.json()["monitor_id"]
+
+    assert client.get(f"/monitors/{monitor_id}/health", headers=headers_b).status_code == 404
+
+    for _ in range(2):
+        run_resp = client.post(f"/monitors/{monitor_id}/run", headers=headers_a)
+        assert run_resp.status_code == 200
+
+    health_resp = client.get(f"/monitors/{monitor_id}/health", headers=headers_a)
+    assert health_resp.status_code == 200
+    health = health_resp.json()
+    assert health["monitor_id"] == monitor_id
+    assert health["org_id"] == "org-a"
+    assert health["total_runs"] == 2
+    assert health["successful_runs"] == 2
+    assert health["failed_runs"] == 0
+    assert health["success_rate"] == 1.0
+    assert health["total_new_regressions"] == 1
+    assert health["total_fixed"] == 1
+    assert health["last_outcome"] == "success"
+    assert health["last_run_at_utc"] is not None
+    assert len(health["recent_runs"]) == 2
+    assert health["recent_runs"][0]["run_outcome"] == "success"
+
+
+def test_knowledge_rules_endpoint_aggregates_across_audits() -> None:
+    client = _make_client()
+    headers_a = _auth_header("org-a", sub="alice")
+    headers_b = _auth_header("org-b", sub="bob")
+
+    audit_ids = []
+    for _ in range(2):
+        create_resp = client.post(
+            "/audits",
+            json={"target_url": "https://example.com"},
+            headers=headers_a,
+        )
+        assert create_resp.status_code == 201
+        audit_ids.append(create_resp.json()["audit_id"])
+
+    approve_resp = client.patch(
+        f"/audits/{audit_ids[0]}/findings/f-1",
+        json={"status": "APPROVED"},
+        headers=headers_a,
+    )
+    assert approve_resp.status_code == 200
+
+    resp = client.get("/knowledge/rules", headers=headers_a)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["org_id"] == "org-a"
+    assert data["audits_scanned"] == 2
+    assert data["capped"] is False
+    assert len(data["rules"]) == 1
+    rule = data["rules"][0]
+    assert rule["rule_id"] == "image-alt"
+    assert rule["severity"] == "critical"
+    assert rule["total_findings"] == 2
+    assert rule["audits_affected"] == 2
+    assert rule["by_review_status"] == {"APPROVED": 1, "PENDING": 1}
+    assert rule["last_seen_at_utc"] is not None
+
+    # Org-B sees an empty knowledge layer
+    empty = client.get("/knowledge/rules", headers=headers_b)
+    assert empty.status_code == 200
+    empty_data = empty.json()
+    assert empty_data["audits_scanned"] == 0
+    assert empty_data["rules"] == []
+
+
 def test_run_due_scheduler_key_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGSCHED", "sched-key-1")
     monkeypatch.setenv("SERVICECORE_SCHEDULER_KEY_ORGOTHER", "sched-key-2")
