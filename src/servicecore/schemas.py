@@ -24,6 +24,10 @@ __all__ = [
     "MonitorRunResult",
     "MonitorSchedule",
     "PatchKind",
+    "Playbook",
+    "PlaybookOutcome",
+    "PlaybookOutcomeStatus",
+    "PlaybookSource",
     "RemediationPatch",
     "ReviewStatus",
     "RunOutcome",
@@ -263,3 +267,43 @@ class AuditEvent(BaseModel):
     action: str = Field(min_length=1)
     detail: str
     created_at_utc: datetime
+
+
+PlaybookSource = Literal["builtin", "org"]
+PlaybookOutcomeStatus = Literal["applied", "verified_fixed", "recurred", "dismissed"]
+
+
+class Playbook(BaseModel):
+    """Versioned, org-scoped remediation guide bound to a detection rule (ADR-002)."""
+
+    playbook_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    summary: str = ""
+    steps: list[str] = Field(default_factory=list)
+    patch_kind_hint: PatchKind | None = None
+    wcag_criterion: str = ""
+    aoda_section: str = ""
+    source: PlaybookSource = "org"
+    version: int = Field(default=1, ge=1)
+    enabled: bool = True
+    created_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class PlaybookOutcome(BaseModel):
+    """Observation linking a playbook application to monitor-derived evidence (ADR-002)."""
+
+    outcome_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    playbook_id: str = Field(min_length=1)
+    playbook_version: int = Field(ge=1)
+    audit_id: str = Field(min_length=1)
+    monitor_id: str | None = None
+    component_fingerprint: str = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    applied_at_utc: datetime
+    status: PlaybookOutcomeStatus = "applied"
+    evidence_run_id: str | None = None
+    resolved_at_utc: datetime | None = None

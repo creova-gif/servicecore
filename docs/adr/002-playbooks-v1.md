@@ -1,5 +1,5 @@
 # ADR-002: Playbooks v1 — rule-keyed remediation knowledge with outcome tracking
-- **Status:** Proposed
+- **Status:** Accepted
 - **Owner:** Justin Mafie
 
 ## Context

@@ -13,6 +13,8 @@ from servicecore.schemas import (
     AuditEvent,
     MonitorRunRecord,
     MonitorSchedule,
+    Playbook,
+    PlaybookOutcome,
     RunOutcome,
 )
 
@@ -151,6 +153,52 @@ class AuditStore(Protocol):
         """Return aggregate store counts for observability."""
         ...
 
+    def save_playbook(self, playbook: Playbook) -> None:
+        """Persist or overwrite a Playbook under its (org_id, playbook_id) key."""
+        ...
+
+    def get_playbook(self, org_id: str, playbook_id: str) -> Playbook | None:
+        """Fetch a Playbook strictly scoped to org_id, or None if not found."""
+        ...
+
+    def list_playbooks_for_org(
+        self,
+        org_id: str,
+        *,
+        rule_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Playbook]:
+        """List org-authored Playbooks, newest updated first, with pagination."""
+        ...
+
+    def delete_playbook(self, org_id: str, playbook_id: str) -> bool:
+        """Delete a Playbook strictly scoped to org_id; return True if deleted."""
+        ...
+
+    def save_playbook_outcome(self, outcome: PlaybookOutcome) -> None:
+        """Persist or overwrite a PlaybookOutcome under its (org_id, outcome_id) key."""
+        ...
+
+    def get_playbook_outcome(
+        self, org_id: str, outcome_id: str
+    ) -> PlaybookOutcome | None:
+        """Fetch a PlaybookOutcome strictly scoped to org_id, or None."""
+        ...
+
+    def list_playbook_outcomes(
+        self,
+        org_id: str,
+        *,
+        playbook_id: str | None = None,
+        monitor_id: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[PlaybookOutcome]:
+        """List PlaybookOutcomes for org_id, newest applied first, with filters."""
+        ...
+
 
 class InMemoryAuditStore:
     """In-memory AuditStore keyed by (org_id, audit_id) for strict tenant isolation."""
@@ -165,6 +213,9 @@ class InMemoryAuditStore:
         self._monitor_run_totals: dict[str, int] = {}
         self._run_claims: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._events: dict[tuple[str, str], list[AuditEvent]] = {}
+        self._playbooks: dict[tuple[str, str], Playbook] = {}
+        self._playbook_updated_at: dict[tuple[str, str], datetime] = {}
+        self._playbook_outcomes: dict[tuple[str, str], PlaybookOutcome] = {}
 
     def save(self, bundle: AuditBundle) -> None:
         with self._lock:
@@ -406,6 +457,83 @@ class InMemoryAuditStore:
                 "processed_stripe_events": 0,
             }
 
+    def save_playbook(self, playbook: Playbook) -> None:
+        with self._lock:
+            key = (playbook.org_id, playbook.playbook_id)
+            self._playbooks[key] = playbook
+            self._playbook_updated_at[key] = datetime.now(UTC)
+
+    def get_playbook(self, org_id: str, playbook_id: str) -> Playbook | None:
+        with self._lock:
+            return self._playbooks.get((org_id, playbook_id))
+
+    def list_playbooks_for_org(
+        self,
+        org_id: str,
+        *,
+        rule_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Playbook]:
+        """List org Playbooks, newest updated first — matches SQLite ordering."""
+        with self._lock:
+            items = [
+                playbook
+                for (stored_org_id, _), playbook in self._playbooks.items()
+                if stored_org_id == org_id
+                and (rule_id is None or playbook.rule_id == rule_id)
+            ]
+            items.sort(
+                key=lambda p: (
+                    -self._playbook_updated_at[(p.org_id, p.playbook_id)].timestamp(),
+                    p.playbook_id,
+                )
+            )
+            return items[offset : offset + limit]
+
+    def delete_playbook(self, org_id: str, playbook_id: str) -> bool:
+        with self._lock:
+            key = (org_id, playbook_id)
+            deleted = self._playbooks.pop(key, None) is not None
+            if deleted:
+                self._playbook_updated_at.pop(key, None)
+            return deleted
+
+    def save_playbook_outcome(self, outcome: PlaybookOutcome) -> None:
+        with self._lock:
+            self._playbook_outcomes[(outcome.org_id, outcome.outcome_id)] = outcome
+
+    def get_playbook_outcome(
+        self, org_id: str, outcome_id: str
+    ) -> PlaybookOutcome | None:
+        with self._lock:
+            return self._playbook_outcomes.get((org_id, outcome_id))
+
+    def list_playbook_outcomes(
+        self,
+        org_id: str,
+        *,
+        playbook_id: str | None = None,
+        monitor_id: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[PlaybookOutcome]:
+        with self._lock:
+            items = [
+                outcome
+                for (stored_org_id, _), outcome in self._playbook_outcomes.items()
+                if stored_org_id == org_id
+                and (playbook_id is None or outcome.playbook_id == playbook_id)
+                and (monitor_id is None or outcome.monitor_id == monitor_id)
+                and (statuses is None or outcome.status in statuses)
+            ]
+            items.sort(
+                key=lambda o: (_ensure_utc(o.applied_at_utc), o.outcome_id),
+                reverse=True,
+            )
+            return items[offset : offset + limit]
+
 
 class SQLiteAuditStore:
     """SQLite-backed AuditStore with composite (org_id, audit_id) primary key."""
@@ -555,6 +683,45 @@ class SQLiteAuditStore:
                         GROUP BY alert_outcome
                         ON CONFLICT(bucket) DO UPDATE SET
                             total = MAX(total, excluded.total)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS playbooks (
+                            org_id TEXT NOT NULL,
+                            playbook_id TEXT NOT NULL,
+                            rule_id TEXT NOT NULL,
+                            enabled INTEGER NOT NULL DEFAULT 1,
+                            updated_at_utc TEXT NOT NULL,
+                            playbook_json TEXT NOT NULL,
+                            PRIMARY KEY (org_id, playbook_id)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_playbooks_org_rule
+                        ON playbooks (org_id, rule_id, enabled)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS playbook_outcomes (
+                            org_id TEXT NOT NULL,
+                            outcome_id TEXT NOT NULL,
+                            playbook_id TEXT NOT NULL,
+                            monitor_id TEXT,
+                            status TEXT NOT NULL,
+                            applied_at_utc TEXT NOT NULL,
+                            outcome_json TEXT NOT NULL,
+                            PRIMARY KEY (org_id, outcome_id)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_playbook_outcomes_org_monitor_status
+                        ON playbook_outcomes (org_id, monitor_id, status)
                         """
                     )
             finally:
@@ -1077,6 +1244,189 @@ class SQLiteAuditStore:
             "total_monitors": total_monitors,
             "processed_stripe_events": processed_stripe_events,
         }
+
+    def save_playbook(self, playbook: Playbook) -> None:
+        """Persist or overwrite a Playbook under its (org_id, playbook_id) key."""
+        updated_at_utc = datetime.now(UTC).isoformat()
+        playbook_json = playbook.model_dump_json()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO playbooks (
+                            org_id, playbook_id, rule_id, enabled,
+                            updated_at_utc, playbook_json
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(org_id, playbook_id) DO UPDATE SET
+                            rule_id = excluded.rule_id,
+                            enabled = excluded.enabled,
+                            updated_at_utc = excluded.updated_at_utc,
+                            playbook_json = excluded.playbook_json
+                        """,
+                        (
+                            playbook.org_id,
+                            playbook.playbook_id,
+                            playbook.rule_id,
+                            1 if playbook.enabled else 0,
+                            updated_at_utc,
+                            playbook_json,
+                        ),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def get_playbook(self, org_id: str, playbook_id: str) -> Playbook | None:
+        """Fetch a Playbook strictly scoped to org_id, or None if not found."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT playbook_json FROM playbooks WHERE org_id = ? AND playbook_id = ?",
+                    (org_id, playbook_id),
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        if row is None:
+            return None
+        return Playbook.model_validate_json(row[0])
+
+    def list_playbooks_for_org(
+        self,
+        org_id: str,
+        *,
+        rule_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Playbook]:
+        """List org Playbooks, newest updated first, with pagination."""
+        clauses = ["org_id = ?"]
+        params: list[object] = [org_id]
+        if rule_id is not None:
+            clauses.append("rule_id = ?")
+            params.append(rule_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"""
+                    SELECT playbook_json FROM playbooks
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY updated_at_utc DESC, playbook_id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [*params, limit, offset],
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        return [Playbook.model_validate_json(row[0]) for row in rows]
+
+    def delete_playbook(self, org_id: str, playbook_id: str) -> bool:
+        """Delete a Playbook strictly scoped to org_id; return True if deleted."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        "DELETE FROM playbooks WHERE org_id = ? AND playbook_id = ?",
+                        (org_id, playbook_id),
+                    )
+                    return cursor.rowcount > 0
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def save_playbook_outcome(self, outcome: PlaybookOutcome) -> None:
+        """Persist or overwrite a PlaybookOutcome under its (org_id, outcome_id) key."""
+        applied_at_utc = _ensure_utc(outcome.applied_at_utc).isoformat()
+        outcome_json = outcome.model_dump_json()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO playbook_outcomes (
+                            org_id, outcome_id, playbook_id, monitor_id,
+                            status, applied_at_utc, outcome_json
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(org_id, outcome_id) DO UPDATE SET
+                            playbook_id = excluded.playbook_id,
+                            monitor_id = excluded.monitor_id,
+                            status = excluded.status,
+                            applied_at_utc = excluded.applied_at_utc,
+                            outcome_json = excluded.outcome_json
+                        """,
+                        (
+                            outcome.org_id,
+                            outcome.outcome_id,
+                            outcome.playbook_id,
+                            outcome.monitor_id,
+                            outcome.status,
+                            applied_at_utc,
+                            outcome_json,
+                        ),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def get_playbook_outcome(
+        self, org_id: str, outcome_id: str
+    ) -> PlaybookOutcome | None:
+        """Fetch a PlaybookOutcome strictly scoped to org_id, or None."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT outcome_json FROM playbook_outcomes WHERE org_id = ? AND outcome_id = ?",
+                    (org_id, outcome_id),
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        if row is None:
+            return None
+        return PlaybookOutcome.model_validate_json(row[0])
+
+    def list_playbook_outcomes(
+        self,
+        org_id: str,
+        *,
+        playbook_id: str | None = None,
+        monitor_id: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[PlaybookOutcome]:
+        """List PlaybookOutcomes for org_id, newest applied first, with filters."""
+        clauses = ["org_id = ?"]
+        params: list[object] = [org_id]
+        if playbook_id is not None:
+            clauses.append("playbook_id = ?")
+            params.append(playbook_id)
+        if monitor_id is not None:
+            clauses.append("monitor_id = ?")
+            params.append(monitor_id)
+        if statuses is not None:
+            placeholders = ", ".join("?" for _ in statuses)
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(statuses)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"""
+                    SELECT outcome_json FROM playbook_outcomes
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY applied_at_utc DESC, outcome_id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [*params, limit, offset],
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        return [PlaybookOutcome.model_validate_json(row[0]) for row in rows]
 
     def backup(self, dest_path: Path | str) -> Path:
         """Create an online SQLite backup at dest_path and verify its integrity."""

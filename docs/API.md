@@ -117,6 +117,22 @@ All export and publish endpoints execute `sign_bundle` and `verify_bundle` first
 | `POST` | `/monitors/{monitor_id}/run` | Bearer | Execute an immediate scan for `monitor_id`, diff against its `baseline_audit_id`, persist a `MonitorRunRecord`, dispatch configured alerts, and return `MonitorRunResult`. |
 | `POST` | `/monitors/run-due` | Bearer or `X-Scheduler-Key` | Execute due monitors for the org (bounded by `max_runs`, default `10`), persisting a `MonitorRunRecord` per monitor with per-monitor failure isolation. Optional body: `{"webhook_url": "https://..."}` (SSRF-validated; overrides stored per-monitor webhook config for this sweep). Returns `DueMonitorsResult` (`results`, `truncated`, `remaining_due`). Rate-limited. |
 
+### Playbooks (ADR-002)
+
+Rule-keyed remediation guides. `GET /playbooks` returns the effective set: org-authored rows plus builtin library entries not shadowed by an enabled org playbook for the same `rule_id`. Builtin playbooks (`source="builtin"`, `org_id="*"`) are read-only; `PATCH`/`DELETE` on them returns `400` — create an org playbook for the same rule to override. `POST /playbooks` returns `409` when an enabled org playbook already exists for the rule. `PATCH` bumps `version`; outcomes pin the version applied.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/playbooks` | Bearer | Effective playbook list (`rule_id`, `limit`/`offset` filters). |
+| `POST` | `/playbooks` | Bearer | Create an org playbook (`rule_id`, `title`, `summary`, `steps`, optional `patch_kind_hint`/`wcag_criterion`/`aoda_section`). Rate-limited. |
+| `GET` | `/playbooks/{playbook_id}` | Bearer | Fetch one playbook (org row or builtin). |
+| `PATCH` | `/playbooks/{playbook_id}` | Bearer | Update an org playbook; bumps `version`. |
+| `DELETE` | `/playbooks/{playbook_id}` | Bearer | Delete an org playbook; historical outcomes are retained. |
+| `GET` | `/playbooks/{playbook_id}/outcomes` | Bearer | Outcome history plus stats (`by_status`, `holds_rate` = verified_fixed / resolved). |
+| `POST` | `/audits/{audit_id}/findings/{finding_id}/playbook` | Bearer | Apply a playbook to a finding (`{"playbook_id", "monitor_id"?}`); records a `PlaybookOutcome(status="applied")` pinned to playbook version + `component_fingerprint`. `monitor_id` auto-resolves via baseline audit or target URL when omitted. `400` on rule mismatch, `409` on duplicate application. Rate-limited. |
+
+Outcome statuses derive from monitor run diffs inside `execute_monitor_run`: `applied` → `verified_fixed` when a later run's `fixed` list contains the same `(rule_id, component_fingerprint)`; `verified_fixed` → `recurred` on a subsequent `NEW_REGRESSION` for the same pair. `dismissed` and `recurred` are terminal.
+
 ### Billing
 
 | Method | Path | Auth | Description |
@@ -186,4 +202,4 @@ When `timestamp_header` is provided, `verify_webhook_signature` rejects non-inte
 | `409` | Conflict | Export or publish attempted while findings remain `PENDING`, bundle digest verification failed, or `DELETE /audits/{audit_id}` targeted an audit referenced as a monitor baseline. |
 | `413` | Payload Too Large | Request body exceeds the 1 MiB (`1,048,576` bytes) limit. |
 | `422` | Unprocessable Content | Request schema validation failure, SSRF-blocked target/webhook URL, unsafe HTML in `edited_after_snippet`, or patch-binding mismatch. |
-| `429` | Too Many Requests | Sliding-window rate limit exceeded on `POST /audits`, `POST /monitors`, `POST /monitors/{monitor_id}/run`, or `POST /monitors/run-due`. Includes a `Retry-After` header (seconds). |
+| `429` | Too Many Requests | Sliding-window rate limit exceeded on `POST /audits`, `POST /monitors`, `POST /monitors/{monitor_id}/run`, `POST /monitors/run-due`, `POST /playbooks`, or `POST /audits/{audit_id}/findings/{finding_id}/playbook`. Includes a `Retry-After` header (seconds). |
