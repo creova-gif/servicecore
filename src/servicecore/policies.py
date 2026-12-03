@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "KNOWN_RULE_IDS",
+    "SEVERITY_RANK",
     "evaluate_org_policies",
     "evaluate_policy_for_audit",
     "known_rule_ids",

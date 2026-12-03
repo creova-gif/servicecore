@@ -151,6 +151,16 @@ Org-scoped, versioned assertion sets evaluated deterministically over immutable 
 | `GET` | `/policies/{policy_id}/evaluations` | Bearer | Verdict history (`audit_id`, `status`, `limit`/`offset` filters); each row pins `policy_version`. |
 | `GET` | `/audits/{audit_id}/policy-evaluations` | Bearer | All policy verdicts recorded for one audit. |
 
+### Dependency intelligence (ADR-004)
+
+Per-audit crawl topology persisted as operational metadata beside the signed `AuditBundle`. Every audit path (`POST /audits` and monitor runs) records a `CrawlGraph`: discovered `GraphNode`s (`html_page`/`pdf`, `scanned=false` marks frontier URLs cut off by crawl bounds) and observed `GraphEdge`s (`html_link`/`pdf_link`). Non-crawl scanner backends yield a single-node graph rooted at the audit target, so the endpoints work uniformly.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/audits/{audit_id}/graph` | Bearer | Persisted `CrawlGraph` for one audit (`404` unknown audit or no graph). |
+| `GET` | `/audits/{audit_id}/impact` | Bearer | Per-rule impact breakdown for one audit: `findings`, distinct `components`/`pages`, `worst_severity` per `rule_id`, sorted by findings desc. |
+| `GET` | `/knowledge/components` | Bearer | Cross-audit component-fingerprint registry over the 500 most recent org audits (`capped` flag): per `component_fingerprint` → `rule_ids`, `audits_affected`, `pages_affected`, `last_seen_at_utc`. Filters: `rule_id`, `component_fingerprint`, `limit`/`offset`. |
+
 ### Billing
 
 | Method | Path | Auth | Description |

@@ -13,6 +13,7 @@ __all__ = [
     "AuditSummary",
     "AuditTelemetry",
     "CorruptPdfError",
+    "CrawlGraph",
     "DiffItem",
     "DiffReport",
     "DiffStatus",
@@ -20,6 +21,10 @@ __all__ = [
     "EvidenceMismatchError",
     "FindingEvidence",
     "FindingReview",
+    "GraphEdge",
+    "GraphEdgeKind",
+    "GraphNode",
+    "GraphNodeKind",
     "MonitorRunRecord",
     "MonitorRunResult",
     "MonitorSchedule",
@@ -369,3 +374,39 @@ class PolicyEvaluation(BaseModel):
     status: PolicyEvaluationStatus = "pass"
     clause_results: list[PolicyClauseResult] = Field(default_factory=list)
     evaluated_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+GraphNodeKind = Literal["html_page", "pdf"]
+GraphEdgeKind = Literal["html_link", "pdf_link"]
+
+
+class GraphNode(BaseModel):
+    """A discovered URL in an audit's crawl graph (ADR-004)."""
+
+    url: str = Field(min_length=1)
+    kind: GraphNodeKind
+    scanned: bool = True
+
+
+class GraphEdge(BaseModel):
+    """An observed link between two crawl-graph nodes."""
+
+    source_url: str = Field(min_length=1)
+    target_url: str = Field(min_length=1)
+    kind: GraphEdgeKind
+
+
+class CrawlGraph(BaseModel):
+    """Per-audit crawl topology: discovered nodes and observed edges (ADR-004).
+
+    Operational metadata persisted beside — not inside — the signed
+    ``AuditBundle``. ``scanned=False`` nodes mark frontier URLs cut off by
+    crawl bounds, making coverage truncation visible.
+    """
+
+    audit_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    root_url: str = Field(min_length=1)
+    nodes: list[GraphNode] = Field(default_factory=list)
+    edges: list[GraphEdge] = Field(default_factory=list)
+    crawled_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))

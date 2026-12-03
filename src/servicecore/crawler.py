@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from collections import deque
 from collections.abc import Callable
+from datetime import UTC, datetime
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
@@ -16,11 +17,21 @@ from servicecore.scanners import (
     discover_pdf_links,
     validate_public_url,
 )
-from servicecore.schemas import FindingEvidence, ScannerError, SSRFBlockedError
+from servicecore.schemas import (
+    AuditBundle,
+    CrawlGraph,
+    FindingEvidence,
+    GraphEdge,
+    GraphEdgeKind,
+    GraphNode,
+    ScannerError,
+    SSRFBlockedError,
+)
 
 __all__ = [
     "CrawlConfig",
     "SiteCrawlScanner",
+    "extract_crawl_graph",
 ]
 
 _ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
@@ -65,6 +76,7 @@ class SiteCrawlScanner:
         self.affected_pages: dict[tuple[str, str], int] = {}
         self.crawled_pages: list[str] = []
         self.discovered_pdfs: list[str] = []
+        self.last_graph: CrawlGraph | None = None
 
     def _extract_same_origin_links(
         self,
@@ -103,12 +115,16 @@ class SiteCrawlScanner:
         base_url: str,
         seen_pdfs: set[str],
         discovered_pdfs: list[str],
-    ) -> None:
-        """Discover, SSRF-validate, and record unique PDF links up to max_pdfs."""
+    ) -> list[str]:
+        """Discover, SSRF-validate, and record unique PDF links up to max_pdfs.
+
+        Returns the PDF URLs newly added by this call (for graph edge recording).
+        """
         remaining = self.config.max_pdfs - len(discovered_pdfs)
         if remaining <= 0:
-            return
+            return []
 
+        added: list[str] = []
         candidates = discover_pdf_links(html, base_url, max_links=self.config.max_pdfs)
         for pdf_url in candidates:
             if len(discovered_pdfs) >= self.config.max_pdfs:
@@ -121,6 +137,8 @@ class SiteCrawlScanner:
                 continue
             seen_pdfs.add(validated)
             discovered_pdfs.append(validated)
+            added.append(validated)
+        return added
 
     def scan(self, target: str) -> list[FindingEvidence]:
         """Crawl up to max_pages same-origin HTML pages and max_pdfs PDFs."""
@@ -136,6 +154,21 @@ class SiteCrawlScanner:
 
         html_findings_by_key: dict[tuple[str, str], FindingEvidence] = {}
         pages_per_key: dict[tuple[str, str], set[str]] = {}
+        edge_keys: set[tuple[str, str, str]] = set()
+        graph_edges: list[GraphEdge] = []
+
+        def _record_edge(source: str, target: str, kind: GraphEdgeKind) -> None:
+            key = (source, target, kind)
+            if key in edge_keys:
+                return
+            edge_keys.add(key)
+            graph_edges.append(
+                GraphEdge(
+                    source_url=source,
+                    target_url=target,
+                    kind=kind,
+                )
+            )
 
         deadline = time.monotonic() + self.config.crawl_budget_seconds
         while queue and len(crawled_pages) < self.config.max_pages:
@@ -166,9 +199,13 @@ class SiteCrawlScanner:
                     html_findings_by_key[key] = finding
 
             if len(html.encode("utf-8", errors="replace")) <= self.config.max_html_bytes:
-                self._collect_pdf_links(html, current_url, seen_pdfs, discovered_pdfs)
+                for pdf_link in self._collect_pdf_links(
+                    html, current_url, seen_pdfs, discovered_pdfs
+                ):
+                    _record_edge(current_url, pdf_link, "pdf_link")
 
                 for link in self._extract_same_origin_links(html, current_url, root_netloc):
+                    _record_edge(current_url, link, "html_link")
                     if link not in visited_pages:
                         visited_pages.add(link)
                         queue.append(link)
@@ -185,6 +222,24 @@ class SiteCrawlScanner:
         self.discovered_pdfs = discovered_pdfs
         self.affected_pages = {key: len(urls) for key, urls in pages_per_key.items()}
 
+        crawled_set = set(crawled_pages)
+        nodes: list[GraphNode] = [
+            GraphNode(url=url, kind="html_page", scanned=url in crawled_set)
+            for url in sorted(visited_pages)
+        ]
+        nodes.extend(
+            GraphNode(url=pdf_url, kind="pdf", scanned=True)
+            for pdf_url in discovered_pdfs
+        )
+        self.last_graph = CrawlGraph(
+            audit_id="unassigned",
+            org_id="unassigned",
+            root_url=root_url,
+            nodes=nodes,
+            edges=graph_edges,
+            crawled_at_utc=datetime.now(UTC),
+        )
+
         aggregated_html_findings: list[FindingEvidence] = []
         for key, finding in html_findings_by_key.items():
             count = self.affected_pages[key]
@@ -197,3 +252,24 @@ class SiteCrawlScanner:
                 aggregated_html_findings.append(finding)
 
         return aggregated_html_findings + pdf_findings
+
+
+def extract_crawl_graph(scanner: object, bundle: AuditBundle) -> CrawlGraph:
+    """Return the scanner's recorded crawl graph rebound to ``bundle``.
+
+    ``SiteCrawlScanner`` populates ``last_graph`` during ``scan``; other
+    scanner backends yield a single-node graph rooted at the audit target so
+    ``GET /audits/{id}/graph`` works uniformly (ADR-004).
+    """
+    graph = getattr(scanner, "last_graph", None)
+    if isinstance(graph, CrawlGraph):
+        return graph.model_copy(
+            update={"audit_id": bundle.audit_id, "org_id": bundle.org_id}
+        )
+    return CrawlGraph(
+        audit_id=bundle.audit_id,
+        org_id=bundle.org_id,
+        root_url=bundle.target_url,
+        nodes=[GraphNode(url=bundle.target_url, kind="html_page", scanned=True)],
+        edges=[],
+    )

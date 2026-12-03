@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from servicecore.crawler import CrawlConfig, SiteCrawlScanner
+from servicecore.crawler import CrawlConfig, SiteCrawlScanner, extract_crawl_graph
 from servicecore.exporter import (
     diff_bundles,
     export_github_issues,
@@ -28,6 +28,7 @@ from servicecore.schemas import (
     AuditBundle,
     AuditEvent,
     AuditTelemetry,
+    CrawlGraph,
     FindingEvidence,
     FindingReview,
     ScannerError,
@@ -109,6 +110,7 @@ def run_audit(
     crawl: bool = False,
     max_pages: int = 5,
     max_pdfs: int = 5,
+    graph_sink: list[CrawlGraph] | None = None,
 ) -> AuditBundle:
     """Execute end-to-end scan, deduplication, synthesis, and optional sign-off."""
     t0 = time.monotonic()
@@ -161,6 +163,8 @@ def run_audit(
             reviewer_id=reviewer_id,
             signed_at_utc=now,
         )
+    if graph_sink is not None:
+        graph_sink.append(extract_crawl_graph(active_scanner, bundle))
     return bundle
 
 
