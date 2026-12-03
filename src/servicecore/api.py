@@ -67,6 +67,12 @@ from servicecore.playbooks import (
     new_playbook_id,
     resolve_playbook,
 )
+from servicecore.policies import (
+    evaluate_org_policies,
+    known_rule_ids,
+    new_policy_id,
+    reevaluate_org_policy,
+)
 from servicecore.sarif import export_sarif
 from servicecore.scanners import ScannerBackend, validate_public_url
 from servicecore.schemas import (
@@ -82,6 +88,10 @@ from servicecore.schemas import (
     Playbook,
     PlaybookOutcome,
     PlaybookOutcomeStatus,
+    Policy,
+    PolicyEvaluation,
+    PolicyEvaluationStatus,
+    PolicyRule,
     RunOutcome,
     ScannerError,
     SeverityLevel,
@@ -419,6 +429,25 @@ class PlaybookOutcomeListResponse(BaseModel):
     outcomes: list[PlaybookOutcome] = Field(default_factory=list)
 
 
+class PolicyUpsertRequest(BaseModel):
+    """Create payload for an org-authored policy (ADR-003)."""
+
+    name: str = Field(min_length=1)
+    description: str = ""
+    is_default: bool = False
+    rules: list[PolicyRule] = Field(default_factory=list)
+
+
+class PolicyPatchRequest(BaseModel):
+    """Partial update payload for an org policy; bumps version and re-evaluates."""
+
+    name: str | None = None
+    description: str | None = None
+    enabled: bool | None = None
+    is_default: bool | None = None
+    rules: list[PolicyRule] | None = None
+
+
 def _enforce_rate_limit(request: Request, key: str) -> None:
     limiter: SlidingWindowRateLimiter | None = getattr(request.app.state, "rate_limiter", None)
     if limiter is None:
@@ -718,6 +747,7 @@ def create_app(
             "audit.created",
             f"Created audit for {scoped_bundle.target_url} with {len(scoped_bundle.findings)} findings",
         )
+        evaluate_org_policies(active_store, scoped_bundle)
         return scoped_bundle
 
     @app.get("/audits/{audit_id}", response_model=AuditBundle)
@@ -1382,6 +1412,173 @@ def create_app(
             f"Applied playbook {playbook.playbook_id} to finding {finding_id}",
         )
         return outcome
+
+    def _validate_policy_rules(rules: list[PolicyRule]) -> None:
+        known = known_rule_ids()
+        for clause in rules:
+            if clause.rule_id is not None and clause.rule_id not in known:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unknown rule_id {clause.rule_id!r}; omit rule_id for a wildcard clause",
+                )
+
+    def _clear_other_default_policies(
+        active_store: AuditStore, org_id: str, keep_policy_id: str
+    ) -> None:
+        for other in active_store.list_policies_for_org(org_id, limit=200):
+            if other.policy_id != keep_policy_id and other.is_default:
+                active_store.save_policy(
+                    other.model_copy(update={"is_default": False})
+                )
+
+    @app.get("/policies", response_model=list[Policy])
+    def list_policies_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[Policy]:
+        """List org-authored policies, newest updated first."""
+        active_store: AuditStore = request.app.state.store
+        return active_store.list_policies_for_org(
+            tenant.org_id, limit=limit, offset=offset
+        )
+
+    @app.post("/policies", response_model=Policy, status_code=status.HTTP_201_CREATED)
+    def create_policy_endpoint(
+        body: PolicyUpsertRequest,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> Policy:
+        _enforce_rate_limit(request, tenant.org_id)
+        _validate_policy_rules(body.rules)
+        active_store: AuditStore = request.app.state.store
+        now = datetime.now(UTC)
+        policy = Policy(
+            policy_id=new_policy_id(),
+            org_id=tenant.org_id,
+            name=body.name,
+            description=body.description,
+            is_default=body.is_default,
+            rules=body.rules,
+            created_at_utc=now,
+            updated_at_utc=now,
+        )
+        active_store.save_policy(policy)
+        if policy.is_default:
+            _clear_other_default_policies(active_store, tenant.org_id, policy.policy_id)
+        return policy
+
+    @app.get("/policies/{policy_id}", response_model=Policy)
+    def get_policy_endpoint(
+        policy_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> Policy:
+        active_store: AuditStore = request.app.state.store
+        policy = active_store.get_policy(tenant.org_id, policy_id)
+        if policy is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Policy not found"
+            )
+        return policy
+
+    @app.patch("/policies/{policy_id}", response_model=Policy)
+    def update_policy_endpoint(
+        policy_id: str,
+        body: PolicyPatchRequest,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> Policy:
+        active_store: AuditStore = request.app.state.store
+        existing = active_store.get_policy(tenant.org_id, policy_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Policy not found"
+            )
+        updates = body.model_dump(exclude_unset=True)
+        if "rules" in updates:
+            if updates["rules"] is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="rules cannot be null; send an empty list to clear clauses",
+                )
+            _validate_policy_rules(body.rules or [])
+        if updates:
+            updates["version"] = existing.version + 1
+            updates["updated_at_utc"] = datetime.now(UTC)
+            existing = Policy.model_validate(
+                {**existing.model_dump(), **updates}
+            )
+            active_store.save_policy(existing)
+            if existing.is_default:
+                _clear_other_default_policies(
+                    active_store, tenant.org_id, existing.policy_id
+                )
+            if "rules" in updates or "enabled" in updates:
+                reevaluate_org_policy(active_store, existing)
+        return existing
+
+    @app.delete("/policies/{policy_id}", response_model=DeleteResponse)
+    def delete_policy_endpoint(
+        policy_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> DeleteResponse:
+        active_store: AuditStore = request.app.state.store
+        if not active_store.delete_policy(tenant.org_id, policy_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Policy not found"
+            )
+        return DeleteResponse(deleted=True)
+
+    @app.get("/policies/{policy_id}/evaluations", response_model=list[PolicyEvaluation])
+    def list_policy_evaluations_endpoint(
+        policy_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+        audit_id: str | None = Query(default=None),
+        evaluation_status: Annotated[
+            PolicyEvaluationStatus | None, Query(alias="status")
+        ] = None,
+        limit: int = Query(default=50, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[PolicyEvaluation]:
+        """Verdict history for one policy, newest first."""
+        active_store: AuditStore = request.app.state.store
+        if active_store.get_policy(tenant.org_id, policy_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Policy not found"
+            )
+        return active_store.list_policy_evaluations(
+            tenant.org_id,
+            policy_id=policy_id,
+            audit_id=audit_id,
+            statuses=(evaluation_status,) if evaluation_status is not None else None,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/audits/{audit_id}/policy-evaluations", response_model=list[PolicyEvaluation])
+    def list_audit_policy_evaluations_endpoint(
+        audit_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[PolicyEvaluation]:
+        """All policy verdicts recorded for one audit bundle."""
+        active_store: AuditStore = request.app.state.store
+        if active_store.get(tenant.org_id, audit_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Audit not found"
+            )
+        return active_store.list_policy_evaluations(
+            tenant.org_id,
+            audit_id=audit_id,
+            limit=limit,
+            offset=offset,
+        )
 
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)
     def run_monitor_endpoint(

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from servicecore.cli import run_audit
 from servicecore.exporter import diff_bundles
 from servicecore.playbooks import derive_playbook_outcomes
+from servicecore.policies import evaluate_org_policies
 from servicecore.scanners import ScannerBackend, validate_public_url
 from servicecore.schemas import (
     AuditBundle,
@@ -536,6 +537,9 @@ def _execute_monitor_run_inner(
     try:
         scoped_bundle = bundle.model_copy(update={"org_id": monitor.org_id})
         store.save(scoped_bundle)
+        evaluate_org_policies(
+            store, scoped_bundle, monitor_id=monitor.monitor_id
+        )
 
         diff: DiffReport | None = None
         if monitor.baseline_audit_id is not None:

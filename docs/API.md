@@ -137,6 +137,20 @@ Rule-keyed remediation guides. `GET /playbooks` returns the effective set: org-a
 
 Outcome statuses derive from monitor run diffs inside `execute_monitor_run`: `applied` → `verified_fixed` when a later run's `fixed` list contains the same `(rule_id, component_fingerprint)`; `verified_fixed` → `recurred` on a subsequent `NEW_REGRESSION` for the same pair. `dismissed` and `recurred` are terminal.
 
+### Policies (ADR-003)
+
+Org-scoped, versioned assertion sets evaluated deterministically over immutable `FindingEvidence` at audit ingest (`POST /audits` and monitor runs) and re-evaluated over the org's 50 most recent audits when `PATCH` changes `rules` or `enabled`. Each clause fails when a matching finding's severity ranks worse than `max_open_severity` (`minor < moderate < serious < critical`); `rule_id: null` is a wildcard clause, `required: false` downgrades a violation to a `warn` verdict. Evaluation status: `fail` if any required clause fails, else `warn` if only informational clauses trip, else `pass`. `blocks_export` is schema-reserved but not enforced — certified export still requires signed reviews. At most one policy per org may have `is_default: true`. `rule_id` values are validated against the known scanner rule registry; unknown IDs return `400`.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/policies` | Bearer | Org policy list (`limit`/`offset`). |
+| `POST` | `/policies` | Bearer | Create a policy (`name`, `description?`, `is_default?`, `rules[]`). Rate-limited. `400` on unknown `rule_id`. |
+| `GET` | `/policies/{policy_id}` | Bearer | Fetch one policy. |
+| `PATCH` | `/policies/{policy_id}` | Bearer | Partial update; bumps `version` and re-evaluates recent audits when `rules`/`enabled` change. `rules: null` is rejected (`400`). |
+| `DELETE` | `/policies/{policy_id}` | Bearer | Delete a policy; historical evaluations are retained. |
+| `GET` | `/policies/{policy_id}/evaluations` | Bearer | Verdict history (`audit_id`, `status`, `limit`/`offset` filters); each row pins `policy_version`. |
+| `GET` | `/audits/{audit_id}/policy-evaluations` | Bearer | All policy verdicts recorded for one audit. |
+
 ### Billing
 
 | Method | Path | Auth | Description |
