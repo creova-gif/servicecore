@@ -40,6 +40,7 @@ import type {
   MonitorSchedule,
   PublishedIssue,
   RemediationPatch,
+  SeverityLevel,
   WorkbenchViewState,
 } from "@/types/audit";
 import { DecisionCanvas } from "@/components/DecisionCanvas";
@@ -375,6 +376,19 @@ export function WorkbenchLayout({
   const pendingBoundCount = pendingBoundFindings.length;
 
   const counts = useMemo(() => computeQueueCounts(reviews), [reviews]);
+
+  const severityCounts = useMemo(() => {
+    const result: Record<SeverityLevel, number> = {
+      critical: 0,
+      serious: 0,
+      moderate: 0,
+      minor: 0,
+    };
+    for (const finding of bundle.findings) {
+      result[finding.severity] += 1;
+    }
+    return result;
+  }, [bundle.findings]);
 
   const viewState: WorkbenchViewState = useMemo(() => {
     if (initialState) {
@@ -1571,6 +1585,7 @@ export function WorkbenchLayout({
               void handleBulkApproveBound();
             }}
             isBulkApproving={isBulkApproving}
+            severityCounts={severityCounts}
           />
         </aside>
 
@@ -1608,6 +1623,7 @@ export function WorkbenchLayout({
                   void handleBulkApproveBound();
                 }}
                 isBulkApproving={isBulkApproving}
+                severityCounts={severityCounts}
               />
             </aside>
           </div>

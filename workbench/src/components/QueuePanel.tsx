@@ -109,6 +109,7 @@ export interface QueuePanelProps {
   pendingBoundCount: number;
   onBulkApproveBound: () => void;
   isBulkApproving?: boolean;
+  severityCounts?: Record<SeverityLevel, number>;
 }
 
 /**
@@ -132,6 +133,7 @@ export function QueuePanel({
   pendingBoundCount,
   onBulkApproveBound,
   isBulkApproving = false,
+  severityCounts,
 }: QueuePanelProps) {
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)] border-r border-[var(--border-hairline)]">
@@ -177,6 +179,61 @@ export function QueuePanel({
           />
         </div>
       </div>
+
+      {severityCounts && counts.total > 0 ? (
+        <div className="border-b border-[var(--border-hairline)] px-4 py-2">
+          <div className="mb-1 flex items-baseline justify-between gap-2">
+            <span className="font-mono text-[10px] font-bold tracking-[0.08em] text-[var(--ink-primary)]">
+              FINDINGS BY SEVERITY — {counts.total} TOTAL
+            </span>
+            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+              automated detections, not violations
+            </span>
+          </div>
+          <div
+            role="img"
+            aria-label={`Severity distribution: ${(
+              ["critical", "serious", "moderate", "minor"] as const
+            )
+              .map((sev) => `${sev} ${severityCounts[sev]}`)
+              .join(", ")}`}
+            className="flex h-2.5 w-full overflow-hidden rounded-sm border border-[var(--ink-primary)]"
+          >
+            {(
+              [
+                ["critical", "var(--accent-critical)"],
+                ["serious", "var(--accent-warn)"],
+                ["moderate", "var(--accent-info)"],
+                ["minor", "var(--ink-muted)"],
+              ] as const
+            ).map(([sev, color]) =>
+              severityCounts[sev] > 0 ? (
+                <div
+                  key={sev}
+                  style={{
+                    flexGrow: severityCounts[sev],
+                    backgroundColor: color,
+                  }}
+                />
+              ) : null,
+            )}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+            {(
+              [
+                ["critical", "◆"],
+                ["serious", "▲"],
+                ["moderate", "■"],
+                ["minor", "◇"],
+              ] as const
+            ).map(([sev, glyph]) => (
+              <span key={sev}>
+                {glyph} {severityCounts[sev]}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {/* Filter pills */}
       <div
