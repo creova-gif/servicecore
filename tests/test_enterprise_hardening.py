@@ -28,7 +28,7 @@ from servicecore.schemas import (
     SeverityLevel,
     UnsignedFindingError,
 )
-from servicecore.store import SQLiteAuditStore, prune_audits
+from servicecore.store import AuditStore, SQLiteAuditStore, prune_audits
 
 _AUTH_SECRET = "enterprise-hardening-test-secret-32b"
 
@@ -1487,7 +1487,7 @@ def test_scheduler_key_uses_separate_rate_limit_bucket(
 def test_update_monitor_merges_without_clobbering(tmp_path: Path) -> None:
     """T9(g): update_monitor merges run-owned fields onto the freshest row so a
     concurrent PATCH's fields are not reverted."""
-    stores = [
+    stores: list[AuditStore] = [
         InMemoryAuditStore(),
         SQLiteAuditStore(tmp_path / "update_monitor.db"),
     ]
