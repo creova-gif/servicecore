@@ -417,6 +417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "alert-replay":
         # Deferred import to break circular dependency: servicecore.alerts imports run_audit from servicecore.cli.
         from servicecore.alerts import (
+            MonitorRunFailedPayload,
             RegressionAlertPayload,
             _monitor_secret_env_name,
             dispatch_webhook_alert,
@@ -432,7 +433,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"ERROR: event {args.event_id} is not an alert.* event (action={event.action})", file=sys.stderr)
                 return 1
             detail = json.loads(event.detail)
-            alert_payload = RegressionAlertPayload.model_validate(detail["payload"])
+            event_kind = str(detail.get("event") or "monitor.regression")
+            alert_payload: RegressionAlertPayload | MonitorRunFailedPayload
+            if event_kind == "monitor_run.failed":
+                alert_payload = MonitorRunFailedPayload.model_validate(
+                    detail["payload"]
+                )
+            else:
+                alert_payload = RegressionAlertPayload.model_validate(
+                    detail["payload"]
+                )
             webhook_url = str(detail["webhook_url"])
             secret_ref = detail.get("webhook_secret_ref")
             if isinstance(secret_ref, str) and secret_ref:
@@ -453,6 +463,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 webhook_url,
                 alert_payload,
                 signing_secret=secret,
+                event=event_kind,
             )
             store.record_event(
                 AuditEvent(

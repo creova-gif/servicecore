@@ -142,15 +142,15 @@ If a monitor configures `webhook_secret_ref` but the corresponding env var is un
 
 When a monitor run detects `new_regressions > 0`, ServiceCore validates `webhook_url` against SSRF (`validate_public_url`) and POSTs the alert with up to **3 total attempts** (exponential backoff on transport errors and non-2xx; `SSRFBlockedError` fails immediately without retry). Every attempt outcome is persisted:
 
-- `alert.delivered` / `alert.failed` `AuditEvent`s under `actor_sub="system:monitor-scheduler"`, keyed to the run's real `audit_id`, with JSON `detail` = `{payload, webhook_url, attempts, signed}` (+ `reason` on failure).
-- Failed monitor executions write `monitor_runs` rows with `run_outcome="failed"` and a `monitor.run_failed` event keyed to `audit_id="monitor:{monitor_id}"`.
+- `alert.delivered` / `alert.failed` `AuditEvent`s under `actor_sub="system:monitor-scheduler"`, keyed to the run's real `audit_id`, with JSON `detail` = `{payload, webhook_url, attempts, signed}` (+ `reason` on failure, + `event` when the payload is not a regression alert).
+- Failed monitor executions write `monitor_runs` rows with `run_outcome="failed"`, a `monitor.run_failed` event keyed to `audit_id="monitor:{monitor_id}"`, **and** a `monitor_run.failed` webhook delivery to the monitor's configured `webhook_url` (same signing/retry/fail-closed rules; its `alert.*` event detail carries `event="monitor_run.failed"` and is replayable via `alert-replay`).
 - These events appear in `GET /audits/{audit_id}/events` for the producing audit and can be replayed with `servicecore alert-replay <event_id> --db-path <db>` (see OPERATIONS.md).
 
 Deliveries send canonical JSON (`sort_keys=True`, compact separators) and the following headers:
 
 | Header | Description |
 | --- | --- |
-| `X-ServiceCore-Event` | Event type identifier (`monitor.regression`). |
+| `X-ServiceCore-Event` | Event type identifier (`monitor.regression` for new-regression alerts, `monitor_run.failed` for run-failure notifications). |
 | `X-ServiceCore-Timestamp` | Unix timestamp (seconds) when the webhook was dispatched. Used with `X-ServiceCore-Signature-256` to enforce replay-window protection. |
 | `X-ServiceCore-Signature-256` | HMAC-SHA256 signature formatted as `sha256=<hex_digest>` over `<timestamp>.<raw_body>` (or `<raw_body>` when `timestamp_header` is omitted), computed with the resolved secret from the chain above (omitted when unsigned). |
 

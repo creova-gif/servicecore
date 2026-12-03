@@ -10,13 +10,8 @@ Deferred work surfaced by reviews. Each entry records its decision ID and why it
 - **Context:** `run_due_monitors` (alerts.py) sets `last_run_at_utc` post-scan; `monitor_runs` rows gain a pending/running state under A7. Lands naturally with the async-execution phase (jobs out of the request path).
 - **Effort:** human S–M / CC S. **Depends on:** Wave 19 `monitor_runs` (T1/T2).
 
-## T2 — `monitor_run.failed` org-webhook notification (P2, from D8, CEO review 2026-11-30)
-- **What:** Emit a `monitor_run.failed` signed event to the monitor's configured `webhook_url` when a run fails — reuses the Wave 19 dispatch/retry/event path.
-- **Why:** A monitor whose target goes dark writes `run_outcome='failed'` rows forever but the org is never told — the channel this wave builds stays silent exactly when it matters.
-- **Pros:** closes the failure-visibility loop for customers, not just operators.
-- **Cons:** new event type + receiver-side handling; alert fatigue if cadence is tight (consider dedup/throttle).
-- **Context:** `dispatch_webhook_alert` gains `alert.failed`/`alert.delivered` audit events in Wave 19; this adds a third event kind through the same path.
-- **Effort:** human M / CC S–M. **Depends on:** Wave 19 E1/E2 (per-monitor webhook config + dispatch contract).
+## T2 — ~~`monitor_run.failed` org-webhook notification~~ DONE (2026-12-03)
+- **Resolved:** `execute_monitor_run` now dispatches a signed `monitor_run.failed` event (`MonitorRunFailedPayload`) to the monitor's effective webhook URL on any run failure — scan errors and post-scan errors alike — reusing the regression dispatch/retry/signing path and per-monitor `webhook_secret_ref` fail-closed resolution. Delivery outcomes persist as `alert.delivered`/`alert.failed` events keyed to `audit_id="monitor:{monitor_id}"` with `detail.event="monitor_run.failed"`; `alert-replay` reads `detail.event` and replays both payload types. Cadence bounds notification frequency (one alert per scheduled run); executor-belt failures in `run_due_monitors` are not notified (the executor itself is the failure).
 
 ## T3 — ~~`alert-replay` should resolve the monitor's `webhook_secret_ref`~~ DONE (2026-12-01)
 - **Resolved:** `alert.*` event detail now records `webhook_secret_ref`, and `alert-replay` resolves `SERVICECORE_WEBHOOK_SECRET_<ORGHEX>_<REF>` (falling back to `SERVICECORE_WEBHOOK_SECRET`). The `--webhook-secret` argv flag was also removed from both `alert-replay` and `monitors-run-due` — secrets are env-only, never on the command line (process list / shell history exposure).

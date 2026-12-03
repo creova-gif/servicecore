@@ -1196,3 +1196,171 @@ def test_post_scan_failure_updates_same_run_row(
     persisted_monitor = store.get_monitor("org-a", "mon-postscan")
     assert persisted_monitor is not None
     assert persisted_monitor.last_run_at_utc == t0
+
+
+def test_execute_monitor_run_failure_dispatches_monitor_run_failed_webhook() -> None:
+    """A failed run notifies the monitor's webhook with a signed monitor_run.failed event."""
+    store = InMemoryAuditStore()
+    secret = "whsec_failure_test"
+    monitor = MonitorSchedule(
+        monitor_id="mon-failhook",
+        org_id="org-a",
+        target_url="https://example.com/dead",
+        cadence_hours=24,
+        webhook_url=_PUBLIC_WEBHOOK_URL,
+    )
+    store.save_monitor(monitor)
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_RaisingScanner("https://example.com/dead"),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            webhook_secret=secret,
+            client=client,
+            alert_retry_delays=(),
+        )
+
+    assert result.error is not None
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "failed"
+    assert len(captured) == 1
+    request = captured[0]
+    assert request.headers.get("x-servicecore-event") == "monitor_run.failed"
+    body = json.loads(request.content.decode("utf-8"))
+    assert body["monitor_id"] == "mon-failhook"
+    assert body["org_id"] == "org-a"
+    assert body["target_url"] == "https://example.com/dead"
+    assert body["run_id"] == result.run_record.run_id
+    assert "simulated scan failure" in body["error"]
+    ts_header = request.headers.get("x-servicecore-timestamp")
+    sig_header = request.headers.get("x-servicecore-signature-256")
+    assert ts_header is not None and sig_header is not None
+    assert sig_header == sign_webhook_payload(
+        request.content, secret, timestamp=ts_header
+    )
+
+    events = store.list_events("org-a", f"monitor:{monitor.monitor_id}")
+    delivered = [e for e in events if e.action == "alert.delivered"]
+    assert len(delivered) == 1
+    detail = json.loads(delivered[0].detail)
+    assert detail["event"] == "monitor_run.failed"
+    assert detail["signed"] is True
+    assert detail["attempts"] == 1
+
+
+def test_execute_monitor_run_failure_without_webhook_sends_nothing() -> None:
+    """No configured webhook -> no dispatch and no alert.* events."""
+    store = InMemoryAuditStore()
+    monitor = MonitorSchedule(
+        monitor_id="mon-failnowhook",
+        org_id="org-a",
+        target_url="https://example.com/dead2",
+        cadence_hours=24,
+    )
+    store.save_monitor(monitor)
+
+    result = execute_monitor_run(
+        store,
+        monitor,
+        scanner=_RaisingScanner("https://example.com/dead2"),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+        alert_retry_delays=(),
+    )
+
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "failed"
+    events = store.list_events("org-a", f"monitor:{monitor.monitor_id}")
+    assert [e.action for e in events] == ["monitor.run_failed"]
+
+
+def test_execute_monitor_run_failure_webhook_retry_records_alert_failed() -> None:
+    """A failing failure-webhook endpoint records alert.failed after retries."""
+    store = InMemoryAuditStore()
+    monitor = MonitorSchedule(
+        monitor_id="mon-fail500",
+        org_id="org-a",
+        target_url="https://example.com/dead3",
+        cadence_hours=24,
+        webhook_url=_PUBLIC_WEBHOOK_URL,
+    )
+    store.save_monitor(monitor)
+
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(500, text="boom")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_RaisingScanner("https://example.com/dead3"),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            client=client,
+            alert_retry_delays=(0.0, 0.0),
+        )
+
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "failed"
+    assert attempts == 3
+    events = store.list_events("org-a", f"monitor:{monitor.monitor_id}")
+    failed = [e for e in events if e.action == "alert.failed"]
+    assert len(failed) == 1
+    detail = json.loads(failed[0].detail)
+    assert detail["event"] == "monitor_run.failed"
+    assert detail["attempts"] == 3
+
+
+def test_execute_monitor_run_failure_unresolvable_secret_ref_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured-but-unresolvable webhook_secret_ref never sends unsigned."""
+    store = InMemoryAuditStore()
+    monkeypatch.delenv("SERVICECORE_WEBHOOK_SECRET", raising=False)
+    monitor = MonitorSchedule(
+        monitor_id="mon-failref",
+        org_id="org-a",
+        target_url="https://example.com/dead4",
+        cadence_hours=24,
+        webhook_url=_PUBLIC_WEBHOOK_URL,
+        webhook_secret_ref="MISSING_REF",
+    )
+    store.save_monitor(monitor)
+
+    sent = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent = True
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = execute_monitor_run(
+            store,
+            monitor,
+            scanner=_RaisingScanner("https://example.com/dead4"),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+            client=client,
+            alert_retry_delays=(),
+        )
+
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "failed"
+    assert sent is False
+    events = store.list_events("org-a", f"monitor:{monitor.monitor_id}")
+    failed = [e for e in events if e.action == "alert.failed"]
+    assert len(failed) == 1
+    detail = json.loads(failed[0].detail)
+    assert detail["event"] == "monitor_run.failed"
+    assert detail["attempts"] == 0
+    assert "MISSING_REF" in str(detail["reason"])
