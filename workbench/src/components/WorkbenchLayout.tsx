@@ -15,6 +15,7 @@ import {
   fetchAuditDiff,
   fetchAuditEvents,
   fetchAudits,
+  fetchIncidents,
   fetchMonitorRuns,
   fetchMonitors,
   fetchOpsMetrics,
@@ -38,6 +39,7 @@ import type {
   DiffReport,
   FindingEvidence,
   FindingReview,
+  IncidentListResponse,
   MonitorRunRecord,
   MonitorSchedule,
   OpsMetricsResponse,
@@ -175,6 +177,8 @@ export function WorkbenchLayout({
   const [opsRefreshTick, setOpsRefreshTick] = useState(0);
   const [opsMetrics, setOpsMetrics] = useState<OpsMetricsResponse | null>(null);
   const [opsRules, setOpsRules] = useState<RuleKnowledgeResponse | null>(null);
+  const [opsIncidents, setOpsIncidents] =
+    useState<IncidentListResponse | null>(null);
   const [opsLoading, setOpsLoading] = useState(false);
   const [opsError, setOpsError] = useState<string | null>(null);
 
@@ -377,10 +381,12 @@ export function WorkbenchLayout({
     Promise.all([
       fetchOpsMetrics(authToken, opsDays, controller.signal),
       fetchKnowledgeRules(authToken, controller.signal),
+      fetchIncidents(authToken, opsDays, controller.signal),
     ])
-      .then(([metrics, rules]) => {
+      .then(([metrics, rules, incidents]) => {
         setOpsMetrics(metrics);
         setOpsRules(rules);
+        setOpsIncidents(incidents);
       })
       .catch((err: unknown) => {
         setOpsError(
@@ -1751,6 +1757,7 @@ export function WorkbenchLayout({
               <OpsPanel
                 metrics={opsMetrics}
                 rules={opsRules}
+                incidents={opsIncidents}
                 days={opsDays}
                 onDaysChange={setOpsDays}
                 onRefresh={() => setOpsRefreshTick((tick) => tick + 1)}

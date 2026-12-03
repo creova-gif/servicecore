@@ -15,6 +15,7 @@ import {
   fetchAuditDiff,
   fetchAuditEvents,
   fetchAudits,
+  fetchIncidents,
   fetchKnowledgeRules,
   fetchMonitorHealth,
   fetchMonitorRuns,
@@ -863,5 +864,40 @@ describe("ops intelligence API client functions", () => {
     assert.equal(calls[0].url, "http://localhost:8000/knowledge/rules");
     const headers = new Headers(calls[0].init?.headers);
     assert.equal(headers.get("Authorization"), "Bearer tok_k");
+  });
+
+  it("fetchIncidents sends GET /incidents?days=N&limit=50 with bearer token", async () => {
+    const incidents = {
+      org_id: "org_abc",
+      window_days: 30,
+      generated_at_utc: "2026-12-03T00:00:00Z",
+      monitors_capped: false,
+      total: 1,
+      incidents: [
+        {
+          incident_id: "mon_1:run_1",
+          monitor_id: "mon_1",
+          org_id: "org_abc",
+          target_url: "https://example.com",
+          status: "open",
+          opened_at_utc: "2026-12-02T00:00:00Z",
+          opened_run_id: "run_1",
+          resolved_at_utc: null,
+          new_regressions: 2,
+          fixed_count: 0,
+          duration_hours: 24,
+        },
+      ],
+    };
+    const calls = mockFetch(() => Response.json(incidents, { status: 200 }));
+
+    const res = await fetchIncidents("tok_i", 30);
+    assert.deepEqual(res, incidents);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/incidents?days=30&limit=50",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_i");
   });
 });

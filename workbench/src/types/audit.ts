@@ -238,3 +238,28 @@ export interface RuleKnowledgeResponse {
   capped: boolean;
   rules: RuleKnowledgeEntry[];
 }
+
+export type IncidentStatus = "open" | "resolved";
+
+export interface IncidentRecord {
+  incident_id: string;
+  monitor_id: string;
+  org_id: string;
+  target_url: string;
+  status: IncidentStatus;
+  opened_at_utc: string;
+  opened_run_id: string;
+  resolved_at_utc: string | null;
+  new_regressions: number;
+  fixed_count: number;
+  duration_hours: number | null;
+}
+
+export interface IncidentListResponse {
+  org_id: string;
+  window_days: number;
+  generated_at_utc: string;
+  monitors_capped: boolean;
+  total: number;
+  incidents: IncidentRecord[];
+}
