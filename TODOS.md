@@ -2,13 +2,8 @@
 
 Deferred work surfaced by reviews. Each entry records its decision ID and why it was deferred.
 
-## T1 — Monitor run-claim fencing (P2, from D7, CEO review 2026-11-30)
-- **What:** Only one `execute_monitor_run` per monitor at a time — a claim row/lease written before the run, or a DB-level guard.
-- **Why:** Cloud Scheduler retries non-2xx (and a manual run can overlap the due loop); a double-run burns a crawl, writes a duplicate audit, double-alerts, and races `baseline_audit_id`. Under the 300s Cloud Run request timeout this is the *expected* failure path, not an edge case.
-- **Pros:** eliminates duplicate audits/alerts; makes scheduler retries safe.
-- **Cons:** new claim lifecycle (expiry/orphaned claims); Wave 19's `monitor_runs` row-insert-at-start (A7) gives a natural claim record.
-- **Context:** `run_due_monitors` (alerts.py) sets `last_run_at_utc` post-scan; `monitor_runs` rows gain a pending/running state under A7. Lands naturally with the async-execution phase (jobs out of the request path).
-- **Effort:** human S–M / CC S. **Depends on:** Wave 19 `monitor_runs` (T1/T2).
+## T1 — ~~Monitor run-claim fencing~~ DONE (2026-12-03)
+- **Resolved:** `execute_monitor_run` is now a claim wrapper around the run body. `AuditStore.try_claim_monitor_run`/`release_monitor_run_claim` provide atomic per-`(org_id, monitor_id)` claims: SQLite uses a single-statement `INSERT ... ON CONFLICT ... WHERE expires_at_utc <= now` upsert on a new `monitor_run_claims` table; `InMemoryAuditStore` uses a locked dict. Claims carry a 600s TTL so orphaned claims from killed runs self-heal, and release is token-checked so a stale owner cannot free a newer claim. A contended run returns `MonitorRunResult(error="monitor run already in progress")` with no scan, audit, baseline write, or alert — covering scheduler retries, duplicate Cloud Scheduler deliveries, and manual/scheduled overlap.
 
 ## T2 — ~~`monitor_run.failed` org-webhook notification~~ DONE (2026-12-03)
 - **Resolved:** `execute_monitor_run` now dispatches a signed `monitor_run.failed` event (`MonitorRunFailedPayload`) to the monitor's effective webhook URL on any run failure — scan errors and post-scan errors alike — reusing the regression dispatch/retry/signing path and per-monitor `webhook_secret_ref` fail-closed resolution. Delivery outcomes persist as `alert.delivered`/`alert.failed` events keyed to `audit_id="monitor:{monitor_id}"` with `detail.event="monitor_run.failed"`; `alert-replay` reads `detail.event` and replays both payload types. Cadence bounds notification frequency (one alert per scheduled run); executor-belt failures in `run_due_monitors` are not notified (the executor itself is the failure).

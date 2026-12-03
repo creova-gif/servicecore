@@ -1364,3 +1364,129 @@ def test_execute_monitor_run_failure_unresolvable_secret_ref_fails_closed(
     assert detail["event"] == "monitor_run.failed"
     assert detail["attempts"] == 0
     assert "MISSING_REF" in str(detail["reason"])
+
+
+def test_execute_monitor_run_skips_when_claim_held() -> None:
+    """T1: an active claim fences out a concurrent run — no run row, no scan."""
+    store = InMemoryAuditStore()
+    monitor = MonitorSchedule(
+        monitor_id="mon-fenced",
+        org_id="org-a",
+        target_url="https://example.com/fenced",
+        cadence_hours=24,
+    )
+    store.save_monitor(monitor)
+
+    assert store.try_claim_monitor_run(
+        "org-a",
+        "mon-fenced",
+        claim_token="claim-other",
+        ttl_seconds=600.0,
+    )
+
+    scanner = _SequenceScanner([[]])
+    result = execute_monitor_run(
+        store,
+        monitor,
+        scanner=scanner,
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+
+    assert result.error == "monitor run already in progress"
+    assert result.run_record is None
+    assert result.audit is None
+    assert scanner.call_count == 0
+    assert store.list_monitor_runs("org-a", "mon-fenced") == []
+    persisted = store.get_monitor("org-a", "mon-fenced")
+    assert persisted is not None
+    assert persisted.last_run_at_utc is None
+
+
+def test_execute_monitor_run_releases_claim_after_completion() -> None:
+    """A finished run frees the claim so the next scheduled run proceeds."""
+    store = InMemoryAuditStore()
+    monitor = MonitorSchedule(
+        monitor_id="mon-release",
+        org_id="org-a",
+        target_url="https://example.com/release",
+        cadence_hours=24,
+    )
+    store.save_monitor(monitor)
+
+    first = execute_monitor_run(
+        store,
+        monitor,
+        scanner=_SequenceScanner([[]]),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    assert first.run_record is not None
+    assert first.run_record.run_outcome == "success"
+
+    # Claim was released on completion — probe verifies directly.
+    assert store.try_claim_monitor_run(
+        "org-a",
+        "mon-release",
+        claim_token="claim-probe",
+        ttl_seconds=600.0,
+    )
+    store.release_monitor_run_claim(
+        "org-a", "mon-release", claim_token="claim-probe"
+    )
+
+    second = execute_monitor_run(
+        store,
+        monitor,
+        scanner=_SequenceScanner([[]]),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    assert second.run_record is not None
+    assert second.run_record.run_outcome == "success"
+
+
+def test_execute_monitor_run_proceeds_after_claim_expiry() -> None:
+    """An orphaned claim older than its TTL does not fence forever."""
+    store = InMemoryAuditStore()
+    monitor = MonitorSchedule(
+        monitor_id="mon-expired",
+        org_id="org-a",
+        target_url="https://example.com/expired",
+        cadence_hours=24,
+    )
+    store.save_monitor(monitor)
+
+    past = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    assert store.try_claim_monitor_run(
+        "org-a",
+        "mon-expired",
+        claim_token="claim-stale",
+        ttl_seconds=60.0,
+        now=past,
+    )
+
+    result = execute_monitor_run(
+        store,
+        monitor,
+        scanner=_SequenceScanner([[]]),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+        now=datetime(2026, 1, 1, 0, 2, tzinfo=UTC),
+    )
+    assert result.run_record is not None
+    assert result.run_record.run_outcome == "success"
+
+
+def test_release_monitor_run_claim_is_token_checked() -> None:
+    """A stale owner cannot release a newer claim."""
+    store = InMemoryAuditStore()
+    assert store.try_claim_monitor_run(
+        "org-a", "mon-tok", claim_token="claim-a", ttl_seconds=600.0
+    )
+    assert not store.release_monitor_run_claim(
+        "org-a", "mon-tok", claim_token="claim-b"
+    )
+    # Original claim still held.
+    assert not store.try_claim_monitor_run(
+        "org-a", "mon-tok", claim_token="claim-c", ttl_seconds=600.0
+    )
+    assert store.release_monitor_run_claim(
+        "org-a", "mon-tok", claim_token="claim-a"
+    )
