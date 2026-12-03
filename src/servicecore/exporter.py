@@ -28,16 +28,22 @@ __all__ = [
     "export_github_issues",
     "export_pdf",
     "render_report_html",
+    "report_version",
     "sign_bundle",
     "verify_bundle",
 ]
 
 
-def _report_version() -> str:
+def report_version() -> str:
+    """Installed servicecore package version for report stamps."""
     try:
         return importlib.metadata.version("servicecore")
     except importlib.metadata.PackageNotFoundError:
         return "0.1.0"
+
+
+def _report_version() -> str:
+    return report_version()
 
 
 def _normalize_utc(dt: datetime) -> datetime:
