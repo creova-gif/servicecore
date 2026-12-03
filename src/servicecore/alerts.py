@@ -21,6 +21,7 @@ from servicecore.scanners import ScannerBackend, validate_public_url
 from servicecore.schemas import (
     AuditBundle,
     AuditEvent,
+    CrawlGraph,
     DiffReport,
     MonitorRunRecord,
     MonitorRunResult,
@@ -503,6 +504,7 @@ def _execute_monitor_run_inner(
     store.save_monitor_run(run_record)
 
     try:
+        graph_sink: list[CrawlGraph] = []
         bundle = run_audit(
             monitor.target_url,
             scanner=scanner,
@@ -510,6 +512,7 @@ def _execute_monitor_run_inner(
             crawl=monitor.crawl,
             max_pages=monitor.max_pages,
             max_pdfs=monitor.max_pdfs,
+            graph_sink=graph_sink,
         )
     except Exception as exc:
         updated_monitor = _record_run_failure(
@@ -537,6 +540,10 @@ def _execute_monitor_run_inner(
     try:
         scoped_bundle = bundle.model_copy(update={"org_id": monitor.org_id})
         store.save(scoped_bundle)
+        for graph in graph_sink:
+            store.save_audit_graph(
+                graph.model_copy(update={"org_id": monitor.org_id})
+            )
         evaluate_org_policies(
             store, scoped_bundle, monitor_id=monitor.monitor_id
         )

@@ -11,6 +11,7 @@ from servicecore.schemas import (
     AlertOutcome,
     AuditBundle,
     AuditEvent,
+    CrawlGraph,
     MonitorRunRecord,
     MonitorSchedule,
     Playbook,
@@ -241,6 +242,14 @@ class AuditStore(Protocol):
         """List PolicyEvaluations for org_id, newest first, with filters."""
         ...
 
+    def save_audit_graph(self, graph: CrawlGraph) -> None:
+        """Persist or overwrite the CrawlGraph for (org_id, audit_id)."""
+        ...
+
+    def get_audit_graph(self, org_id: str, audit_id: str) -> CrawlGraph | None:
+        """Fetch the CrawlGraph strictly scoped to org_id, or None if absent."""
+        ...
+
 
 class InMemoryAuditStore:
     """In-memory AuditStore keyed by (org_id, audit_id) for strict tenant isolation."""
@@ -261,6 +270,7 @@ class InMemoryAuditStore:
         self._policies: dict[tuple[str, str], Policy] = {}
         self._policy_updated_at: dict[tuple[str, str], datetime] = {}
         self._policy_evaluations: dict[tuple[str, str], PolicyEvaluation] = {}
+        self._audit_graphs: dict[tuple[str, str], CrawlGraph] = {}
 
     def save(self, bundle: AuditBundle) -> None:
         with self._lock:
@@ -654,6 +664,14 @@ class InMemoryAuditStore:
             )
             return items[offset : offset + limit]
 
+    def save_audit_graph(self, graph: CrawlGraph) -> None:
+        with self._lock:
+            self._audit_graphs[(graph.org_id, graph.audit_id)] = graph
+
+    def get_audit_graph(self, org_id: str, audit_id: str) -> CrawlGraph | None:
+        with self._lock:
+            return self._audit_graphs.get((org_id, audit_id))
+
 
 class SQLiteAuditStore:
     """SQLite-backed AuditStore with composite (org_id, audit_id) primary key."""
@@ -883,6 +901,17 @@ class SQLiteAuditStore:
                         """
                         CREATE INDEX IF NOT EXISTS idx_policy_evals_org_policy_audit
                         ON policy_evaluations (org_id, policy_id, audit_id)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS audit_graphs (
+                            org_id TEXT NOT NULL,
+                            audit_id TEXT NOT NULL,
+                            graph_json TEXT NOT NULL,
+                            created_at_utc TEXT NOT NULL,
+                            PRIMARY KEY (org_id, audit_id)
+                        )
                         """
                     )
             finally:
@@ -1758,6 +1787,49 @@ class SQLiteAuditStore:
             finally:
                 self._close_if_ephemeral(conn)
         return [PolicyEvaluation.model_validate_json(row[0]) for row in rows]
+
+    def save_audit_graph(self, graph: CrawlGraph) -> None:
+        """Persist or overwrite the CrawlGraph for (org_id, audit_id)."""
+        graph_json = graph.model_dump_json()
+        created_at_utc = _ensure_utc(graph.crawled_at_utc).isoformat()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO audit_graphs (
+                            org_id, audit_id, graph_json, created_at_utc
+                        )
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(org_id, audit_id) DO UPDATE SET
+                            graph_json = excluded.graph_json,
+                            created_at_utc = excluded.created_at_utc
+                        """,
+                        (
+                            graph.org_id,
+                            graph.audit_id,
+                            graph_json,
+                            created_at_utc,
+                        ),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def get_audit_graph(self, org_id: str, audit_id: str) -> CrawlGraph | None:
+        """Fetch the CrawlGraph strictly scoped to org_id, or None if absent."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT graph_json FROM audit_graphs WHERE org_id = ? AND audit_id = ?",
+                    (org_id, audit_id),
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        if row is None:
+            return None
+        return CrawlGraph.model_validate_json(row[0])
 
     def backup(self, dest_path: Path | str) -> Path:
         """Create an online SQLite backup at dest_path and verify its integrity."""

@@ -7,7 +7,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 from urllib.parse import urlparse
 
 import httpx
@@ -68,6 +68,7 @@ from servicecore.playbooks import (
     resolve_playbook,
 )
 from servicecore.policies import (
+    SEVERITY_RANK,
     evaluate_org_policies,
     known_rule_ids,
     new_policy_id,
@@ -79,6 +80,7 @@ from servicecore.schemas import (
     AuditBundle,
     AuditEvent,
     AuditSummary,
+    CrawlGraph,
     DiffReport,
     EvidenceMismatchError,
     FindingReview,
@@ -448,6 +450,59 @@ class PolicyPatchRequest(BaseModel):
     rules: list[PolicyRule] | None = None
 
 
+class ComponentRegistryEntry(BaseModel):
+    """Cross-audit aggregate for one component_fingerprint (ADR-004)."""
+
+    component_fingerprint: str = Field(min_length=1)
+    rule_ids: list[str] = Field(default_factory=list)
+    audits_affected: int = Field(ge=0)
+    pages_affected: int = Field(ge=0)
+    last_seen_at_utc: datetime
+
+
+class ComponentRegistryResponse(BaseModel):
+    """Component-fingerprint registry page plus scan-cap flag."""
+
+    org_id: str = Field(min_length=1)
+    total: int = Field(ge=0)
+    capped: bool = False
+    components: list[ComponentRegistryEntry] = Field(default_factory=list)
+
+
+class RuleImpactEntry(BaseModel):
+    """Per-rule impact breakdown within one audit bundle."""
+
+    rule_id: str = Field(min_length=1)
+    findings: int = Field(ge=0)
+    components: int = Field(ge=0)
+    pages: int = Field(ge=0)
+    worst_severity: SeverityLevel
+
+
+class AuditImpactResponse(BaseModel):
+    """Per-audit rule impact summary (ADR-004)."""
+
+    audit_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    target_url: str = Field(min_length=1)
+    rules: list[RuleImpactEntry] = Field(default_factory=list)
+
+
+class _RuleImpactAcc(TypedDict):
+    findings: int
+    components: set[str]
+    pages: set[str]
+    worst_rank: int
+    worst_severity: SeverityLevel
+
+
+class _ComponentAcc(TypedDict):
+    rule_ids: set[str]
+    audits: set[str]
+    pages: set[str]
+    last_seen: datetime
+
+
 def _enforce_rate_limit(request: Request, key: str) -> None:
     limiter: SlidingWindowRateLimiter | None = getattr(request.app.state, "rate_limiter", None)
     if limiter is None:
@@ -720,6 +775,7 @@ def create_app(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="target_url must be an http(s) URL",
             )
+        graph_sink: list[CrawlGraph] = []
         try:
             bundle = run_audit(
                 body.target_url.strip(),
@@ -729,6 +785,7 @@ def create_app(
                 crawl=body.crawl,
                 max_pages=body.max_pages,
                 max_pdfs=body.max_pdfs,
+                graph_sink=graph_sink,
             )
         except ScannerError as exc:
             raise HTTPException(
@@ -739,6 +796,10 @@ def create_app(
         scoped_bundle = bundle.model_copy(update={"org_id": tenant.org_id})
         active_store: AuditStore = request.app.state.store
         active_store.save(scoped_bundle)
+        for graph in graph_sink:
+            active_store.save_audit_graph(
+                graph.model_copy(update={"org_id": tenant.org_id})
+            )
         _record_audit_event(
             active_store,
             tenant.org_id,
@@ -1578,6 +1639,134 @@ def create_app(
             audit_id=audit_id,
             limit=limit,
             offset=offset,
+        )
+
+    @app.get("/audits/{audit_id}/graph", response_model=CrawlGraph)
+    def get_audit_graph_endpoint(
+        audit_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> CrawlGraph:
+        """Persisted crawl graph for one audit (ADR-004)."""
+        active_store: AuditStore = request.app.state.store
+        if active_store.get(tenant.org_id, audit_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Audit not found"
+            )
+        graph = active_store.get_audit_graph(tenant.org_id, audit_id)
+        if graph is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Crawl graph not found for this audit",
+            )
+        return graph
+
+    @app.get("/audits/{audit_id}/impact", response_model=AuditImpactResponse)
+    def get_audit_impact_endpoint(
+        audit_id: str,
+        request: Request,
+        tenant: CurrentTenant,
+    ) -> AuditImpactResponse:
+        """Per-rule impact breakdown for one audit bundle (ADR-004)."""
+        active_store: AuditStore = request.app.state.store
+        bundle = active_store.get(tenant.org_id, audit_id)
+        if bundle is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Audit not found"
+            )
+        by_rule: dict[str, _RuleImpactAcc] = {}
+        for finding in bundle.findings:
+            entry = by_rule.setdefault(
+                finding.rule_id,
+                {
+                    "findings": 0,
+                    "components": set(),
+                    "pages": set(),
+                    "worst_rank": -1,
+                    "worst_severity": "minor",
+                },
+            )
+            entry["findings"] += 1
+            entry["components"].add(finding.component_fingerprint)
+            entry["pages"].add(finding.target_url)
+            rank = SEVERITY_RANK[finding.severity]
+            if rank > entry["worst_rank"]:
+                entry["worst_rank"] = rank
+                entry["worst_severity"] = finding.severity
+        rules = [
+            RuleImpactEntry(
+                rule_id=rule_id,
+                findings=entry["findings"],
+                components=len(entry["components"]),
+                pages=len(entry["pages"]),
+                worst_severity=entry["worst_severity"],
+            )
+            for rule_id, entry in by_rule.items()
+        ]
+        rules.sort(key=lambda r: (-r.findings, r.rule_id))
+        return AuditImpactResponse(
+            audit_id=audit_id,
+            org_id=tenant.org_id,
+            target_url=bundle.target_url,
+            rules=rules,
+        )
+
+    @app.get("/knowledge/components", response_model=ComponentRegistryResponse)
+    def list_component_registry_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        rule_id: str | None = Query(default=None),
+        component_fingerprint: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> ComponentRegistryResponse:
+        """Cross-audit component-fingerprint registry (ADR-004).
+
+        Aggregates up to the 500 most recent org audit bundles; ``capped``
+        flags when the scan window truncated.
+        """
+        active_store: AuditStore = request.app.state.store
+        bundles = active_store.list_for_org(tenant.org_id, limit=500)
+        aggregates: dict[str, _ComponentAcc] = {}
+        for bundle in bundles:
+            for finding in bundle.findings:
+                if rule_id is not None and finding.rule_id != rule_id:
+                    continue
+                if (
+                    component_fingerprint is not None
+                    and finding.component_fingerprint != component_fingerprint
+                ):
+                    continue
+                entry = aggregates.setdefault(
+                    finding.component_fingerprint,
+                    {
+                        "rule_ids": set(),
+                        "audits": set(),
+                        "pages": set(),
+                        "last_seen": bundle.created_at_utc,
+                    },
+                )
+                entry["rule_ids"].add(finding.rule_id)
+                entry["audits"].add(bundle.audit_id)
+                entry["pages"].add(finding.target_url)
+                entry["last_seen"] = max(entry["last_seen"], bundle.created_at_utc)
+        entries = [
+            ComponentRegistryEntry(
+                component_fingerprint=fp,
+                rule_ids=sorted(entry["rule_ids"]),
+                audits_affected=len(entry["audits"]),
+                pages_affected=len(entry["pages"]),
+                last_seen_at_utc=entry["last_seen"],
+            )
+            for fp, entry in aggregates.items()
+        ]
+        entries.sort(key=lambda e: (-e.audits_affected, e.component_fingerprint))
+        total = len(entries)
+        return ComponentRegistryResponse(
+            org_id=tenant.org_id,
+            total=total,
+            capped=len(bundles) >= 500,
+            components=entries[offset : offset + limit],
         )
 
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)
