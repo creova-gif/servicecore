@@ -287,16 +287,12 @@ def _persist_monitor_run_state(
 ) -> MonitorSchedule | None:
     """Write run-owned fields onto the freshest stored monitor.
 
-    Re-fetches before saving so a concurrent PATCH (disable, cadence, webhook
-    change) is not silently reverted by the stale pre-run snapshot. Returns the
-    merged monitor, or None when the monitor was deleted mid-run.
+    Re-fetches and merges inside a single store operation so a concurrent
+    PATCH (disable, cadence, webhook change) is not silently reverted by the
+    stale pre-run snapshot. Returns the merged monitor, or None when the
+    monitor was deleted mid-run.
     """
-    fresh = store.get_monitor(monitor.org_id, monitor.monitor_id)
-    if fresh is None:
-        return None
-    merged = fresh.model_copy(update=updates)
-    store.save_monitor(merged)
-    return merged
+    return store.update_monitor(monitor.org_id, monitor.monitor_id, updates)
 
 
 def _record_run_failure(

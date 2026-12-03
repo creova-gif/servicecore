@@ -1215,7 +1215,12 @@ def create_app(
         tenant: SchedulerOrTenant,
         body: RunDueMonitorsRequest | None = None,
     ) -> DueMonitorsResult:
-        _enforce_rate_limit(request, tenant.org_id)
+        # Scheduler-key callers get their own rate-limit bucket so a busy org's
+        # API traffic cannot 429 its own scheduler sweep (and vice versa).
+        rate_limit_key = (
+            f"scheduler:{tenant.org_id}" if tenant.sub == "scheduler" else tenant.org_id
+        )
+        _enforce_rate_limit(request, rate_limit_key)
         active_store: AuditStore = request.app.state.store
         active_scanner: ScannerBackend | None = getattr(request.app.state, "scanner", None)
         active_synth: ClaudeSynthesizer | None = getattr(request.app.state, "synthesizer", None)
@@ -1606,9 +1611,15 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> list[AuditEvent]:
-        """Return chronological immutable compliance events for an audit."""
+        """Return chronological immutable compliance events for an audit.
+
+        Synthetic audit ids (``monitor:{monitor_id}``) have no bundle row but
+        do carry ``monitor.*``/``alert.*`` events — serve those instead of 404.
+        """
         active_store: AuditStore = request.app.state.store
-        if active_store.get(tenant.org_id, audit_id) is None:
+        if active_store.get(tenant.org_id, audit_id) is None and not active_store.list_events(
+            tenant.org_id, audit_id, limit=1
+        ):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audit not found")
         return active_store.list_events(tenant.org_id, audit_id, limit=limit, offset=offset)
 

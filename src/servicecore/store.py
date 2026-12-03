@@ -62,6 +62,16 @@ class AuditStore(Protocol):
         """Delete a MonitorSchedule strictly scoped to org_id; return True if deleted."""
         ...
 
+    def update_monitor(
+        self, org_id: str, monitor_id: str, updates: dict[str, object]
+    ) -> MonitorSchedule | None:
+        """Atomically merge ``updates`` into the freshest stored monitor.
+
+        Returns the merged monitor, or None when the monitor does not exist.
+        Prevents get+save races where a concurrent writer's fields are reverted.
+        """
+        ...
+
     def save_monitor_run(self, record: MonitorRunRecord) -> None:
         """Persist or overwrite a MonitorRunRecord under its (org_id, run_id) key."""
         ...
@@ -148,7 +158,9 @@ class InMemoryAuditStore:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._bundles: dict[tuple[str, str], AuditBundle] = {}
+        self._bundle_updated_at: dict[tuple[str, str], datetime] = {}
         self._monitors: dict[tuple[str, str], MonitorSchedule] = {}
+        self._monitor_updated_at: dict[tuple[str, str], datetime] = {}
         self._monitor_runs: dict[tuple[str, str], MonitorRunRecord] = {}
         self._monitor_run_totals: dict[str, int] = {}
         self._run_claims: dict[tuple[str, str], tuple[str, datetime]] = {}
@@ -156,7 +168,9 @@ class InMemoryAuditStore:
 
     def save(self, bundle: AuditBundle) -> None:
         with self._lock:
-            self._bundles[(bundle.org_id, bundle.audit_id)] = bundle
+            key = (bundle.org_id, bundle.audit_id)
+            self._bundles[key] = bundle
+            self._bundle_updated_at[key] = datetime.now(UTC)
 
     def get(self, org_id: str, audit_id: str) -> AuditBundle | None:
         with self._lock:
@@ -164,23 +178,34 @@ class InMemoryAuditStore:
 
     def delete_audit(self, org_id: str, audit_id: str) -> bool:
         with self._lock:
-            deleted = self._bundles.pop((org_id, audit_id), None) is not None
+            key = (org_id, audit_id)
+            deleted = self._bundles.pop(key, None) is not None
             if deleted:
-                self._events.pop((org_id, audit_id), None)
+                self._bundle_updated_at.pop(key, None)
+                self._events.pop(key, None)
             return deleted
 
     def list_for_org(self, org_id: str, limit: int = 50, offset: int = 0) -> list[AuditBundle]:
+        """List AuditBundles for org_id, newest updated first — matches SQLiteAuditStore ordering."""
         with self._lock:
             items = [
                 bundle
                 for (stored_org_id, _), bundle in self._bundles.items()
                 if stored_org_id == org_id
             ]
+            items.sort(
+                key=lambda b: (
+                    -self._bundle_updated_at[(b.org_id, b.audit_id)].timestamp(),
+                    b.audit_id,
+                )
+            )
             return items[offset : offset + limit]
 
     def save_monitor(self, monitor: MonitorSchedule) -> None:
         with self._lock:
-            self._monitors[(monitor.org_id, monitor.monitor_id)] = monitor
+            key = (monitor.org_id, monitor.monitor_id)
+            self._monitors[key] = monitor
+            self._monitor_updated_at[key] = datetime.now(UTC)
 
     def get_monitor(self, org_id: str, monitor_id: str) -> MonitorSchedule | None:
         with self._lock:
@@ -189,17 +214,41 @@ class InMemoryAuditStore:
     def list_monitors_for_org(
         self, org_id: str, limit: int = 50, offset: int = 0
     ) -> list[MonitorSchedule]:
+        """List MonitorSchedules for org_id, newest updated first — matches SQLite ordering."""
         with self._lock:
             items = [
                 monitor
                 for (stored_org_id, _), monitor in self._monitors.items()
                 if stored_org_id == org_id
             ]
+            items.sort(
+                key=lambda m: (
+                    -self._monitor_updated_at[(m.org_id, m.monitor_id)].timestamp(),
+                    m.monitor_id,
+                )
+            )
             return items[offset : offset + limit]
 
     def delete_monitor(self, org_id: str, monitor_id: str) -> bool:
         with self._lock:
-            return self._monitors.pop((org_id, monitor_id), None) is not None
+            key = (org_id, monitor_id)
+            deleted = self._monitors.pop(key, None) is not None
+            if deleted:
+                self._monitor_updated_at.pop(key, None)
+            return deleted
+
+    def update_monitor(
+        self, org_id: str, monitor_id: str, updates: dict[str, object]
+    ) -> MonitorSchedule | None:
+        with self._lock:
+            key = (org_id, monitor_id)
+            existing = self._monitors.get(key)
+            if existing is None:
+                return None
+            merged = existing.model_copy(update=updates)
+            self._monitors[key] = merged
+            self._monitor_updated_at[key] = datetime.now(UTC)
+            return merged
 
     def save_monitor_run(self, record: MonitorRunRecord) -> None:
         with self._lock:
@@ -638,6 +687,40 @@ class SQLiteAuditStore:
         if row is None:
             return None
         return MonitorSchedule.model_validate_json(row[0])
+
+    def update_monitor(
+        self, org_id: str, monitor_id: str, updates: dict[str, object]
+    ) -> MonitorSchedule | None:
+        """Atomically merge ``updates`` into the freshest stored monitor row."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    row = conn.execute(
+                        "SELECT monitor_json FROM monitors WHERE org_id = ? AND monitor_id = ?",
+                        (org_id, monitor_id),
+                    ).fetchone()
+                    if row is None:
+                        return None
+                    merged = MonitorSchedule.model_validate_json(row[0]).model_copy(
+                        update=updates
+                    )
+                    conn.execute(
+                        """
+                        UPDATE monitors
+                        SET updated_at_utc = ?, monitor_json = ?
+                        WHERE org_id = ? AND monitor_id = ?
+                        """,
+                        (
+                            datetime.now(UTC).isoformat(),
+                            merged.model_dump_json(),
+                            org_id,
+                            monitor_id,
+                        ),
+                    )
+                    return merged
+            finally:
+                self._close_if_ephemeral(conn)
 
     def list_monitors_for_org(
         self, org_id: str, limit: int = 50, offset: int = 0

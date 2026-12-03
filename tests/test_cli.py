@@ -643,3 +643,23 @@ def test_cli_prune_monitor_runs_deletes_only_old(tmp_path: Path, capsys: object)
     assert [r.run_id for r in remaining] == ["run-cli-new"]
     # Cumulative counters still count both executions.
     assert store.monitor_run_totals()["run:success"] == 2
+
+
+def test_cli_prune_audits_rejects_huge_duration(tmp_path: Path, capsys: object) -> None:
+    """T9(b): absurd --older-than durations must exit 1, not crash on OverflowError."""
+    db_path = tmp_path / "huge.db"
+    SQLiteAuditStore(db_path)
+
+    rc = main(
+        [
+            "prune-audits",
+            "--db-path",
+            str(db_path),
+            "--org-id",
+            "org-cli",
+            "--older-than",
+            "999999999999d",
+        ]
+    )
+    assert rc == 1
+    assert "ERROR:" in capsys.readouterr().err  # type: ignore[attr-defined]

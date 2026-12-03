@@ -1229,6 +1229,39 @@ export function WorkbenchLayout({
     [authToken, deletingMonitorId, updatingMonitorId],
   );
 
+  const loadMonitorRunsData = useCallback(
+    async (monitor: MonitorSchedule) => {
+      if (!authToken) {
+        return;
+      }
+      const [runs, health] = await Promise.all([
+        fetchMonitorRuns(monitor.monitor_id, authToken, {
+          limit: 20,
+        }),
+        fetchMonitorHealth(monitor.monitor_id, authToken),
+      ]);
+      setMonitorHealth((prev) => ({
+        ...prev,
+        [monitor.monitor_id]: health,
+      }));
+      setMonitorRuns((prev) => ({
+        ...prev,
+        [monitor.monitor_id]: runs,
+      }));
+      setLatestMonitorRuns((prev) => {
+        const next = { ...prev };
+        const latest = runs[0];
+        if (latest) {
+          next[monitor.monitor_id] = latest;
+        } else {
+          delete next[monitor.monitor_id];
+        }
+        return next;
+      });
+    },
+    [authToken],
+  );
+
   const handleToggleMonitorRuns = useCallback(
     async (monitor: MonitorSchedule) => {
       if (!authToken || loadingRunsMonitorId) {
@@ -1245,30 +1278,7 @@ export function WorkbenchLayout({
       setLoadingRunsMonitorId(monitor.monitor_id);
       setApiError(null);
       try {
-        const [runs, health] = await Promise.all([
-          fetchMonitorRuns(monitor.monitor_id, authToken, {
-            limit: 20,
-          }),
-          fetchMonitorHealth(monitor.monitor_id, authToken),
-        ]);
-        setMonitorHealth((prev) => ({
-          ...prev,
-          [monitor.monitor_id]: health,
-        }));
-        setMonitorRuns((prev) => ({
-          ...prev,
-          [monitor.monitor_id]: runs,
-        }));
-        setLatestMonitorRuns((prev) => {
-          const next = { ...prev };
-          const latest = runs[0];
-          if (latest) {
-            next[monitor.monitor_id] = latest;
-          } else {
-            delete next[monitor.monitor_id];
-          }
-          return next;
-        });
+        await loadMonitorRunsData(monitor);
       } catch (err: unknown) {
         const message =
           err instanceof Error ? err.message : "Failed to load monitor runs.";
@@ -1284,6 +1294,7 @@ export function WorkbenchLayout({
       loadingRunsMonitorId,
       expandedRunsMonitorId,
       monitorRuns,
+      loadMonitorRunsData,
     ],
   );
 
@@ -1305,6 +1316,24 @@ export function WorkbenchLayout({
       setMonitors(refreshedMonitors);
       setServerAudits(refreshedAudits);
       void refreshLatestMonitorRuns(authToken, refreshedMonitors);
+      // Invalidate cached run history for monitors this sweep ran so the next
+      // History expansion fetches fresh rows; refetch immediately if expanded.
+      const ranIds = new Set(results.map((r) => r.monitor.monitor_id));
+      setMonitorRuns((prev) => {
+        const next = { ...prev };
+        for (const id of ranIds) {
+          delete next[id];
+        }
+        return next;
+      });
+      if (expandedRunsMonitorId && ranIds.has(expandedRunsMonitorId)) {
+        const expanded = refreshedMonitors.find(
+          (m) => m.monitor_id === expandedRunsMonitorId,
+        );
+        if (expanded) {
+          void loadMonitorRunsData(expanded).catch(() => undefined);
+        }
+      }
       const latestWithAudit = [...results]
         .reverse()
         .find((r) => r.audit !== null);
@@ -1333,7 +1362,7 @@ export function WorkbenchLayout({
     } finally {
       setIsRunningDueMonitors(false);
     }
-  }, [authToken, isRunningDueMonitors, runningMonitorId, dueWebhookUrl, loadBundle, refreshLatestMonitorRuns]);
+  }, [authToken, isRunningDueMonitors, runningMonitorId, dueWebhookUrl, loadBundle, refreshLatestMonitorRuns, loadMonitorRunsData, expandedRunsMonitorId]);
 
   const handlePublishToGitHub = useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {

@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -85,10 +86,11 @@ def _auth_header(org_id: str, sub: str = "user-1") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _sign_stripe_payload(raw_body: bytes, timestamp: str = "1700000000") -> str:
-    signed = f"{timestamp}.".encode() + raw_body
+def _sign_stripe_payload(raw_body: bytes, timestamp: str | None = None) -> str:
+    ts = timestamp if timestamp is not None else str(int(time.time()))
+    signed = f"{ts}.".encode() + raw_body
     sig = hmac.new(_STRIPE_SECRET.encode("utf-8"), signed, hashlib.sha256).hexdigest()
-    return f"t={timestamp},v1={sig}"
+    return f"t={ts},v1={sig}"
 
 
 def test_healthcheck() -> None:
@@ -205,6 +207,30 @@ def test_stripe_webhook_signature_and_idempotency() -> None:
     )
     assert replay_resp.status_code == 200
     assert replay_resp.json() == {"status": "duplicate"}
+
+
+def test_stripe_webhook_rejects_stale_timestamp() -> None:
+    """T9(k): captured webhook payloads must not replay indefinitely — signatures
+    older than the 5-minute tolerance window are rejected."""
+    client = _make_client()
+    payload = json.dumps({"id": "evt_stale_001", "type": "checkout.session.completed"}).encode("utf-8")
+
+    stale_sig = _sign_stripe_payload(payload, timestamp=str(int(time.time()) - 600))
+    stale_resp = client.post(
+        "/webhooks/stripe",
+        content=payload,
+        headers={"Stripe-Signature": stale_sig},
+    )
+    assert stale_resp.status_code == 400
+
+    fresh_sig = _sign_stripe_payload(payload)
+    ok_resp = client.post(
+        "/webhooks/stripe",
+        content=payload,
+        headers={"Stripe-Signature": fresh_sig},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json() == {"status": "processed"}
 
 
 def test_stripe_webhook_idempotency_persists_across_sqlite_instances(tmp_path: Path) -> None:
