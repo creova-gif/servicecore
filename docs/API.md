@@ -129,6 +129,8 @@ Rule-keyed remediation guides. `GET /playbooks` returns the effective set: org-a
 | `PATCH` | `/playbooks/{playbook_id}` | Bearer | Update an org playbook; bumps `version`. |
 | `DELETE` | `/playbooks/{playbook_id}` | Bearer | Delete an org playbook; historical outcomes are retained. |
 | `GET` | `/playbooks/{playbook_id}/outcomes` | Bearer | Outcome history plus stats (`by_status`, `holds_rate` = verified_fixed / resolved). |
+| `GET` | `/playbook-outcomes` | Bearer | Org-scoped outcome list (`playbook_id`, `monitor_id`, `status`, `limit`/`offset` filters). |
+| `POST` | `/playbook-outcomes/{outcome_id}/dismiss` | Bearer | Mark an open outcome `dismissed` (terminal). `404` cross-tenant/missing, `409` when already `recurred`/`dismissed`. |
 | `POST` | `/audits/{audit_id}/findings/{finding_id}/playbook` | Bearer | Apply a playbook to a finding (`{"playbook_id", "monitor_id"?}`); records a `PlaybookOutcome(status="applied")` pinned to playbook version + `component_fingerprint`. `monitor_id` auto-resolves via baseline audit or target URL when omitted. `400` on rule mismatch, `409` on duplicate application. Rate-limited. |
 
 Outcome statuses derive from monitor run diffs inside `execute_monitor_run`: `applied` → `verified_fixed` when a later run's `fixed` list contains the same `(rule_id, component_fingerprint)`; `verified_fixed` → `recurred` on a subsequent `NEW_REGRESSION` for the same pair. `dismissed` and `recurred` are terminal.

@@ -510,3 +510,110 @@ def test_monitor_run_derives_outcomes_end_to_end() -> None:
     assert outcomes["stats"]["by_status"] == {"verified_fixed": 1}
     assert outcomes["stats"]["holds_rate"] == 1.0
     assert outcomes["outcomes"][0]["evidence_run_id"] == run2["run_record"]["run_id"]
+
+
+def test_dismiss_playbook_outcome_endpoint() -> None:
+    """Open outcomes can be dismissed (terminal); terminal ones 409."""
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        scanner=_MockScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers = _auth_header("org-a")
+
+    pb = client.post(
+        "/playbooks",
+        json={
+            "rule_id": "image-alt",
+            "title": "Alt text runbook",
+            "summary": "Add alt attributes.",
+            "steps": ["Locate img", "Add alt"],
+        },
+        headers=headers,
+    ).json()
+    playbook_id = pb["playbook_id"]
+
+    outcome = PlaybookOutcome(
+        outcome_id="out-1",
+        org_id="org-a",
+        playbook_id=playbook_id,
+        playbook_version=1,
+        audit_id="audit-x",
+        monitor_id=None,
+        component_fingerprint="fp-1",
+        rule_id="image-alt",
+        applied_at_utc=datetime.now(UTC),
+        status="applied",
+    )
+    store: AuditStore = app.state.store
+    store.save_playbook_outcome(outcome)
+
+    dismissed = client.post(
+        f"/playbook-outcomes/{outcome.outcome_id}/dismiss", headers=headers
+    )
+    assert dismissed.status_code == 200
+    assert dismissed.json()["status"] == "dismissed"
+    assert dismissed.json()["resolved_at_utc"] is not None
+
+    again = client.post(
+        f"/playbook-outcomes/{outcome.outcome_id}/dismiss", headers=headers
+    )
+    assert again.status_code == 409
+
+    # Cross-tenant: org-b cannot see or dismiss org-a's outcome.
+    other = _auth_header("org-b")
+    cross = client.post(
+        f"/playbook-outcomes/{outcome.outcome_id}/dismiss", headers=other
+    )
+    assert cross.status_code == 404
+
+
+def test_list_playbook_outcomes_endpoint_filters() -> None:
+    app = create_app(
+        auth_secret=_AUTH_SECRET,
+        scanner=_MockScanner(),
+        synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    headers = _auth_header("org-a")
+
+    pb = client.post(
+        "/playbooks",
+        json={
+            "rule_id": "image-alt",
+            "title": "Alt text runbook",
+            "summary": "Add alt attributes.",
+            "steps": ["Locate img", "Add alt"],
+        },
+        headers=headers,
+    ).json()
+    store: AuditStore = app.state.store
+    for i, status_value in enumerate(("applied", "verified_fixed", "dismissed")):
+        store.save_playbook_outcome(
+            PlaybookOutcome(
+                outcome_id=f"out-{i}",
+                org_id="org-a",
+                playbook_id=pb["playbook_id"],
+                playbook_version=1,
+                audit_id="audit-x",
+                monitor_id=None,
+                component_fingerprint=f"fp-{i}",
+                rule_id="image-alt",
+                applied_at_utc=datetime.now(UTC),
+                status=status_value,  # type: ignore[arg-type]
+            )
+        )
+
+    all_outcomes = client.get("/playbook-outcomes", headers=headers)
+    assert all_outcomes.status_code == 200
+    assert len(all_outcomes.json()) == 3
+
+    filtered = client.get(
+        f"/playbook-outcomes?playbook_id={pb['playbook_id']}&status=applied",
+        headers=headers,
+    )
+    assert [o["outcome_id"] for o in filtered.json()] == ["out-0"]
+
+    unauth = client.get("/playbook-outcomes")
+    assert unauth.status_code == 401

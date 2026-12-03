@@ -263,3 +263,56 @@ export interface IncidentListResponse {
   total: number;
   incidents: IncidentRecord[];
 }
+
+export type PlaybookSource = "builtin" | "org";
+
+export interface Playbook {
+  playbook_id: string;
+  org_id: string;
+  rule_id: string;
+  title: string;
+  summary: string;
+  steps: string[];
+  patch_kind_hint: PatchKind | null;
+  wcag_criterion: string;
+  aoda_section: string;
+  source: PlaybookSource;
+  version: number;
+  enabled: boolean;
+  created_at_utc: string;
+  updated_at_utc: string;
+}
+
+export type PlaybookOutcomeStatus =
+  | "applied"
+  | "verified_fixed"
+  | "recurred"
+  | "dismissed";
+
+export interface PlaybookOutcome {
+  outcome_id: string;
+  org_id: string;
+  playbook_id: string;
+  playbook_version: number;
+  audit_id: string;
+  monitor_id: string | null;
+  component_fingerprint: string;
+  rule_id: string;
+  applied_at_utc: string;
+  status: PlaybookOutcomeStatus;
+  evidence_run_id: string | null;
+  resolved_at_utc: string | null;
+}
+
+export interface PlaybookOutcomeStats {
+  by_status: Record<string, number>;
+  holds_rate: number | null;
+}
+
+export interface PlaybookOutcomeListResponse {
+  playbook_id: string;
+  org_id: string;
+  total: number;
+  stats: PlaybookOutcomeStats;
+  outcomes: PlaybookOutcome[];
+}
