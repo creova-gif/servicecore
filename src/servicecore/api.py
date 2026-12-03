@@ -551,9 +551,10 @@ def create_app(
     def metrics_prometheus_endpoint(request: Request) -> Response:
         metrics = _collect_metrics(request)
         active_store: AuditStore = request.app.state.store
-        monitor_runs_success = active_store.count_monitor_runs(None, run_outcome="success")
-        monitor_runs_failed = active_store.count_monitor_runs(None, run_outcome="failed")
-        alert_failures = active_store.count_monitor_runs(None, alert_outcome="failed")
+        run_totals = active_store.monitor_run_totals()
+        monitor_runs_success = run_totals.get("run:success", 0)
+        monitor_runs_failed = run_totals.get("run:failed", 0)
+        alert_failures = run_totals.get("alert:failed", 0)
         lines = [
             "# HELP servicecore_audits_total Total number of stored accessibility audits.",
             "# TYPE servicecore_audits_total gauge",

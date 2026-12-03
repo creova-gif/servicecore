@@ -34,7 +34,7 @@ from servicecore.schemas import (
     SSRFBlockedError,
     UnsignedFindingError,
 )
-from servicecore.store import SQLiteAuditStore, prune_audits
+from servicecore.store import SQLiteAuditStore, prune_audits, prune_monitor_runs
 from servicecore.synthesizer import ClaudeSynthesizer, deduplicate_findings
 
 __all__ = ["build_parser", "main", "run_audit"]
@@ -210,6 +210,18 @@ def build_parser() -> argparse.ArgumentParser:
     prune_p.add_argument("--db-path", required=True, type=Path, help="Path to SQLiteAuditStore database")
     prune_p.add_argument("--org-id", required=True, help="Organization ID to prune audits for")
     prune_p.add_argument(
+        "--older-than",
+        required=True,
+        help="Cutoff as ISO-8601 timestamp or relative duration (e.g. 30d, 24h, 90m)",
+    )
+
+    prune_runs_p = sub.add_parser(
+        "prune-monitor-runs",
+        help="Delete monitor run-history rows older than a cutoff for an organization",
+    )
+    prune_runs_p.add_argument("--db-path", required=True, type=Path, help="Path to SQLiteAuditStore database")
+    prune_runs_p.add_argument("--org-id", required=True, help="Organization ID to prune monitor runs for")
+    prune_runs_p.add_argument(
         "--older-than",
         required=True,
         help="Cutoff as ISO-8601 timestamp or relative duration (e.g. 30d, 24h, 90m)",
@@ -409,6 +421,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             store = SQLiteAuditStore(args.db_path)
             stats = prune_audits(store, args.org_id, cutoff)
         except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"org_id": args.org_id, "older_than": cutoff.isoformat(), **stats}))
+        return 0
+
+    if args.command == "prune-monitor-runs":
+        try:
+            cutoff = _parse_older_than(args.older_than)
+            store = SQLiteAuditStore(args.db_path)
+            stats = prune_monitor_runs(store, args.org_id, cutoff)
+        except (OSError, ValueError, sqlite3.Error) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
         print(json.dumps({"org_id": args.org_id, "older_than": cutoff.isoformat(), **stats}))

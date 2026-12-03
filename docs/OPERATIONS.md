@@ -45,7 +45,7 @@ servicecore_monitor_runs_total{outcome="failed"} 2
 servicecore_monitor_alert_failures_total 1
 ```
 
-Monitor-run counters are derived from the durable `monitor_runs` table (`run_outcome`, `alert_outcome`), so they survive audit pruning; `monitor_runs.pruned` tombstones preserve the counts after the underlying audit is deleted.
+Monitor-run counters read the cumulative `monitor_run_totals` table (`run:*`/`alert:*` buckets maintained on every `save_monitor_run`), so they are monotonic and survive both audit pruning and `monitor_runs` row deletion; `monitor_runs.pruned` tombstones still preserve run-history rows after the underlying audit is deleted.
 
 ### Structured JSON Logging
 
@@ -164,6 +164,19 @@ Delete old unsigned, unreferenced audit bundles for an org:
 ```
 
 An audit is deleted only when it is older than the cutoff AND unsigned (`evidence_digest is None`) AND not referenced by any monitor's `baseline_audit_id`. Signed bundles and monitor baselines are always retained. Deletion cascades `audit_events` (same as `DELETE /audits/{id}`) and sets `monitor_runs.pruned` tombstones so run history survives. Output is a JSON stats line: `{"deleted", "skipped_recent", "skipped_signed", "skipped_referenced"}`.
+
+### Monitor-Run Retention (`servicecore prune-monitor-runs`)
+
+Bound the `monitor_runs` table by deleting run-history rows older than a cutoff:
+
+```bash
+.venv/bin/servicecore prune-monitor-runs \
+  --db-path /data/servicecore.sqlite \
+  --org-id org_prod \
+  --older-than 90d   # or an ISO-8601 timestamp
+```
+
+Run rows are operational telemetry, not evidence — pruning does not touch audit bundles, `audit_events`, or signed digests, and incident history derived from run records is bounded to the retention window. Prometheus counters are unaffected: `servicecore_monitor_runs_total`/`servicecore_monitor_alert_failures_total` read the cumulative `monitor_run_totals` table, which is monotonic and survives row pruning (backfilled on startup with `MAX()` upserts). Output is a JSON stats line: `{"deleted"}`.
 
 ### Alert Replay (`servicecore alert-replay`)
 
