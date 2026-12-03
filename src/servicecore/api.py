@@ -7,14 +7,13 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from statistics import median
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from servicecore.alerts import DueMonitorsResult, execute_monitor_run, run_due_monitors
@@ -46,6 +45,7 @@ from servicecore.auth import (
     validate_scheduler_key_env as validate_scheduler_key_env,  # noqa: PLC0414
 )
 from servicecore.cli import run_audit
+from servicecore.digest import DigestReport, build_org_digest, render_digest_markdown
 from servicecore.exporter import (
     diff_bundles,
     export_csv,
@@ -56,6 +56,11 @@ from servicecore.exporter import (
 )
 from servicecore.github_publisher import PublishedIssue, publish_bundle_to_github
 from servicecore.incidents import IncidentRecord, derive_incidents
+from servicecore.ops import (
+    collect_monitor_runs,
+    compute_ops_snapshot,
+    compute_rule_knowledge,
+)
 from servicecore.playbooks import (
     effective_playbooks,
     new_outcome_id,
@@ -963,61 +968,22 @@ def create_app(
         tenant: CurrentTenant,
     ) -> RuleKnowledgeResponse:
         active_store: AuditStore = request.app.state.store
-        page_size = 200
-        max_audits = 2000
-        aggregates: dict[tuple[str, SeverityLevel], dict[str, Any]] = {}
-        audits_scanned = 0
-        capped = False
-        offset = 0
-        while audits_scanned < max_audits:
-            page = active_store.list_for_org(
-                tenant.org_id, limit=min(page_size, max_audits - audits_scanned), offset=offset
-            )
-            if not page:
-                break
-            audits_scanned += len(page)
-            for bundle in page:
-                review_status_by_finding = {r.finding_id: r.status for r in bundle.reviews}
-                for finding in bundle.findings:
-                    key = (finding.rule_id, finding.severity)
-                    entry = aggregates.setdefault(
-                        key,
-                        {
-                            "total_findings": 0,
-                            "audit_ids": set(),
-                            "by_review_status": {},
-                            "last_seen_at_utc": None,
-                        },
-                    )
-                    entry["total_findings"] += 1
-                    entry["audit_ids"].add(bundle.audit_id)
-                    status_label = review_status_by_finding.get(finding.finding_id, "UNREVIEWED")
-                    counts = entry["by_review_status"]
-                    counts[status_label] = counts.get(status_label, 0) + 1
-                    seen_at = bundle.created_at_utc
-                    if entry["last_seen_at_utc"] is None or seen_at > entry["last_seen_at_utc"]:
-                        entry["last_seen_at_utc"] = seen_at
-            if len(page) < page_size:
-                break
-            offset += page_size
-            if audits_scanned >= max_audits:
-                capped = True
-        rules = [
-            RuleKnowledgeEntry(
-                rule_id=rule_id,
-                severity=severity,
-                total_findings=int(entry["total_findings"]),
-                audits_affected=len(entry["audit_ids"]),
-                by_review_status=dict(entry["by_review_status"]),
-                last_seen_at_utc=entry["last_seen_at_utc"],
-            )
-            for (rule_id, severity), entry in sorted(aggregates.items())
-        ]
+        knowledge = compute_rule_knowledge(active_store, tenant.org_id)
         return RuleKnowledgeResponse(
             org_id=tenant.org_id,
-            audits_scanned=audits_scanned,
-            capped=capped,
-            rules=rules,
+            audits_scanned=knowledge.audits_scanned,
+            capped=knowledge.capped,
+            rules=[
+                RuleKnowledgeEntry(
+                    rule_id=entry.rule_id,
+                    severity=entry.severity,
+                    total_findings=entry.total_findings,
+                    audits_affected=entry.audits_affected,
+                    by_review_status=entry.by_review_status,
+                    last_seen_at_utc=entry.last_seen_at_utc,
+                )
+                for entry in knowledge.rules
+            ],
         )
 
     @app.get("/ops/metrics", response_model=OpsMetricsResponse)
@@ -1027,155 +993,40 @@ def create_app(
         days: int = Query(default=30, ge=1, le=365),
     ) -> OpsMetricsResponse:
         active_store: AuditStore = request.app.state.store
-        now = datetime.now(UTC)
-        cutoff = now - timedelta(days=days)
-
-        page_size = 200
-        max_audits = 2000
-        in_window_audits: list[AuditBundle] = []
-        audits_scanned = 0
-        audits_capped = False
-        offset = 0
-        while audits_scanned < max_audits:
-            page = active_store.list_for_org(
-                tenant.org_id,
-                limit=min(page_size, max_audits - audits_scanned),
-                offset=offset,
-            )
-            if not page:
-                break
-            audits_scanned += len(page)
-            in_window_audits.extend(
-                bundle for bundle in page if bundle.created_at_utc >= cutoff
-            )
-            if len(page) < page_size:
-                break
-            offset += page_size
-            if audits_scanned >= max_audits:
-                audits_capped = True
-
-        audits_created = len(in_window_audits)
-        total_findings = 0
-        pending_findings = 0
-        reviewed_findings = 0
-        total_scan_ms = 0
-        total_llm_cost = 0.0
-        telemetry_audits = 0
-        total_price = 0.0
-        margin_samples: list[float] = []
-        for bundle in in_window_audits:
-            total_findings += len(bundle.findings)
-            review_status = {r.finding_id: r.status for r in bundle.reviews}
-            for finding in bundle.findings:
-                status_label = review_status.get(finding.finding_id, "PENDING")
-                if status_label == "PENDING":
-                    pending_findings += 1
-                else:
-                    reviewed_findings += 1
-            telemetry = bundle.telemetry
-            if telemetry is not None:
-                telemetry_audits += 1
-                total_scan_ms += telemetry.scan_duration_ms
-                total_llm_cost += telemetry.llm_cost_usd
-                total_price += telemetry.audit_price_usd
-                margin_samples.append(telemetry.estimated_gross_margin_pct)
-
-        max_monitors = 500
-        monitors_scanned = 0
-        monitors_capped = False
-        monitor_offset = 0
-        runs_in_window = 0
-        successful_runs = 0
-        total_new_regressions = 0
-        total_fixed = 0
-        resolution_hours: list[float] = []
-        unresolved_regressions = 0
-        while monitors_scanned < max_monitors:
-            monitor_page = active_store.list_monitors_for_org(
-                tenant.org_id,
-                limit=min(page_size, max_monitors - monitors_scanned),
-                offset=monitor_offset,
-            )
-            if not monitor_page:
-                break
-            monitors_scanned += len(monitor_page)
-            for monitor in monitor_page:
-                runs = active_store.list_monitor_runs(
-                    tenant.org_id, monitor.monitor_id, limit=200, offset=0
-                )
-                window_runs = [run for run in runs if run.run_at_utc >= cutoff]
-                if not window_runs:
-                    continue
-                runs_in_window += len(window_runs)
-                successful_runs += sum(
-                    1 for run in window_runs if run.run_outcome == "success"
-                )
-                total_new_regressions += sum(
-                    run.new_regressions_count or 0 for run in window_runs
-                )
-                total_fixed += sum(run.fixed_count or 0 for run in window_runs)
-                open_since: datetime | None = None
-                for run in sorted(window_runs, key=lambda r: r.run_at_utc):
-                    if open_since is not None and (run.fixed_count or 0) > 0:
-                        resolution_hours.append(
-                            (run.run_at_utc - open_since).total_seconds() / 3600.0
-                        )
-                        open_since = None
-                    if (run.new_regressions_count or 0) > 0 and open_since is None:
-                        open_since = run.run_at_utc
-                if open_since is not None:
-                    unresolved_regressions += 1
-            if len(monitor_page) < page_size:
-                break
-            monitor_offset += page_size
-            if monitors_scanned >= max_monitors:
-                monitors_capped = True
-
+        snapshot = compute_ops_snapshot(
+            active_store, tenant.org_id, days=days
+        )
         return OpsMetricsResponse(
             org_id=tenant.org_id,
             window_days=days,
-            generated_at_utc=now,
-            audits_capped=audits_capped,
-            monitors_capped=monitors_capped,
+            generated_at_utc=datetime.now(UTC),
+            audits_capped=snapshot.audits_capped,
+            monitors_capped=snapshot.monitors_capped,
             audits=OpsAuditMetrics(
-                audits_created=audits_created,
-                total_findings=total_findings,
-                pending_findings=pending_findings,
-                reviewed_findings=reviewed_findings,
-                review_completion_rate=(
-                    reviewed_findings / total_findings if total_findings else None
-                ),
-                total_scan_duration_ms=total_scan_ms,
-                mean_scan_duration_ms=(
-                    total_scan_ms / telemetry_audits if telemetry_audits else None
-                ),
-                total_llm_cost_usd=total_llm_cost,
-                mean_llm_cost_per_audit_usd=(
-                    total_llm_cost / telemetry_audits if telemetry_audits else None
-                ),
-                total_audit_price_usd=total_price,
-                mean_gross_margin_pct=(
-                    sum(margin_samples) / len(margin_samples) if margin_samples else None
-                ),
+                audits_created=snapshot.audits_created,
+                total_findings=snapshot.total_findings,
+                pending_findings=snapshot.pending_findings,
+                reviewed_findings=snapshot.reviewed_findings,
+                review_completion_rate=snapshot.review_completion_rate,
+                total_scan_duration_ms=snapshot.total_scan_duration_ms,
+                mean_scan_duration_ms=snapshot.mean_scan_duration_ms,
+                total_llm_cost_usd=snapshot.total_llm_cost_usd,
+                mean_llm_cost_per_audit_usd=snapshot.mean_llm_cost_per_audit_usd,
+                total_audit_price_usd=snapshot.total_audit_price_usd,
+                mean_gross_margin_pct=snapshot.mean_gross_margin_pct,
             ),
             monitors=OpsMonitorMetrics(
-                monitors_total=monitors_scanned,
-                runs_in_window=runs_in_window,
-                successful_runs=successful_runs,
-                failed_runs=runs_in_window - successful_runs,
-                success_rate=(
-                    successful_runs / runs_in_window if runs_in_window else None
-                ),
-                total_new_regressions=total_new_regressions,
-                total_fixed=total_fixed,
-                median_hours_to_resolution=(
-                    float(median(resolution_hours)) if resolution_hours else None
-                ),
-                unresolved_regressions=unresolved_regressions,
+                monitors_total=snapshot.monitors_total,
+                runs_in_window=snapshot.runs_in_window,
+                successful_runs=snapshot.successful_runs,
+                failed_runs=snapshot.failed_runs,
+                success_rate=snapshot.success_rate,
+                total_new_regressions=snapshot.total_new_regressions,
+                total_fixed=snapshot.total_fixed,
+                median_hours_to_resolution=snapshot.median_hours_to_resolution,
+                unresolved_regressions=snapshot.unresolved_regressions,
             ),
-            cost_per_audit_usd=(
-                total_llm_cost / audits_created if audits_created else None
-            ),
+            cost_per_audit_usd=snapshot.cost_per_audit_usd,
         )
 
     @app.get("/incidents", response_model=IncidentListResponse)
@@ -1193,36 +1044,14 @@ def create_app(
         now = datetime.now(UTC)
         cutoff = now - timedelta(days=days)
 
-        page_size = 200
-        max_monitors = 500
-        monitors: list[MonitorSchedule] = []
-        runs_by_monitor: dict[str, list[MonitorRunRecord]] = {}
-        monitors_scanned = 0
-        monitors_capped = False
-        monitor_offset = 0
-        while monitors_scanned < max_monitors:
-            monitor_page = active_store.list_monitors_for_org(
-                tenant.org_id,
-                limit=min(page_size, max_monitors - monitors_scanned),
-                offset=monitor_offset,
-            )
-            if not monitor_page:
-                break
-            monitors_scanned += len(monitor_page)
-            monitors.extend(monitor_page)
-            for monitor in monitor_page:
-                runs_by_monitor[monitor.monitor_id] = (
-                    active_store.list_monitor_runs(
-                        tenant.org_id, monitor.monitor_id, limit=200, offset=0
-                    )
-                )
-            if len(monitor_page) < page_size:
-                break
-            monitor_offset += page_size
-            if monitors_scanned >= max_monitors:
-                monitors_capped = True
+        monitor_window = collect_monitor_runs(active_store, tenant.org_id)
+        monitors_capped = monitor_window.capped
 
-        incidents = derive_incidents(monitors, runs_by_monitor, now=now)
+        incidents = derive_incidents(
+            monitor_window.monitors,
+            monitor_window.runs_by_monitor,
+            now=now,
+        )
         filtered = [
             incident
             for incident in incidents
@@ -1236,6 +1065,30 @@ def create_app(
             monitors_capped=monitors_capped,
             total=len(filtered),
             incidents=filtered[offset : offset + limit],
+        )
+
+    @app.get("/digest", response_model=DigestReport)
+    def org_digest_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        days: int = Query(default=30, ge=1, le=365),
+    ) -> DigestReport:
+        """Org-scoped executive digest: ops metrics + incidents + knowledge + playbooks."""
+        active_store: AuditStore = request.app.state.store
+        return build_org_digest(active_store, tenant.org_id, days=days)
+
+    @app.get("/digest/markdown", response_class=PlainTextResponse)
+    def org_digest_markdown_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        days: int = Query(default=30, ge=1, le=365),
+    ) -> PlainTextResponse:
+        """Same digest rendered as a branded markdown executive summary."""
+        active_store: AuditStore = request.app.state.store
+        digest_report = build_org_digest(active_store, tenant.org_id, days=days)
+        return PlainTextResponse(
+            render_digest_markdown(digest_report),
+            media_type="text/markdown; charset=utf-8",
         )
 
     @app.get("/playbooks", response_model=list[Playbook])
