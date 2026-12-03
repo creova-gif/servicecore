@@ -74,7 +74,7 @@ class _MockSynthesizer:
 def _make_client() -> TestClient:
     app = create_app(
         auth_secret=_AUTH_SECRET,
-        scanner=_MockScanner(),  # type: ignore[arg-type]
+        scanner=_MockScanner(),
         synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
     )
     return TestClient(app)
