@@ -15,6 +15,8 @@ from servicecore.schemas import (
     MonitorSchedule,
     Playbook,
     PlaybookOutcome,
+    Policy,
+    PolicyEvaluation,
     RunOutcome,
 )
 
@@ -199,6 +201,46 @@ class AuditStore(Protocol):
         """List PlaybookOutcomes for org_id, newest applied first, with filters."""
         ...
 
+    def save_policy(self, policy: Policy) -> None:
+        """Persist or overwrite a Policy under its (org_id, policy_id) key."""
+        ...
+
+    def get_policy(self, org_id: str, policy_id: str) -> Policy | None:
+        """Fetch a Policy strictly scoped to org_id, or None if not found."""
+        ...
+
+    def list_policies_for_org(
+        self,
+        org_id: str,
+        *,
+        enabled_only: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Policy]:
+        """List org Policies, newest updated first, with pagination."""
+        ...
+
+    def delete_policy(self, org_id: str, policy_id: str) -> bool:
+        """Delete a Policy strictly scoped to org_id; return True if deleted."""
+        ...
+
+    def save_policy_evaluation(self, evaluation: PolicyEvaluation) -> None:
+        """Persist or overwrite a PolicyEvaluation under its (org_id, evaluation_id) key."""
+        ...
+
+    def list_policy_evaluations(
+        self,
+        org_id: str,
+        *,
+        policy_id: str | None = None,
+        audit_id: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[PolicyEvaluation]:
+        """List PolicyEvaluations for org_id, newest first, with filters."""
+        ...
+
 
 class InMemoryAuditStore:
     """In-memory AuditStore keyed by (org_id, audit_id) for strict tenant isolation."""
@@ -216,6 +258,9 @@ class InMemoryAuditStore:
         self._playbooks: dict[tuple[str, str], Playbook] = {}
         self._playbook_updated_at: dict[tuple[str, str], datetime] = {}
         self._playbook_outcomes: dict[tuple[str, str], PlaybookOutcome] = {}
+        self._policies: dict[tuple[str, str], Policy] = {}
+        self._policy_updated_at: dict[tuple[str, str], datetime] = {}
+        self._policy_evaluations: dict[tuple[str, str], PolicyEvaluation] = {}
 
     def save(self, bundle: AuditBundle) -> None:
         with self._lock:
@@ -534,6 +579,81 @@ class InMemoryAuditStore:
             )
             return items[offset : offset + limit]
 
+    def save_policy(self, policy: Policy) -> None:
+        with self._lock:
+            key = (policy.org_id, policy.policy_id)
+            self._policies[key] = policy
+            self._policy_updated_at[key] = datetime.now(UTC)
+
+    def get_policy(self, org_id: str, policy_id: str) -> Policy | None:
+        with self._lock:
+            return self._policies.get((org_id, policy_id))
+
+    def list_policies_for_org(
+        self,
+        org_id: str,
+        *,
+        enabled_only: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Policy]:
+        with self._lock:
+            items = [
+                policy
+                for (stored_org_id, _), policy in self._policies.items()
+                if stored_org_id == org_id
+                and (not enabled_only or policy.enabled)
+            ]
+            items.sort(
+                key=lambda p: (
+                    -self._policy_updated_at[(p.org_id, p.policy_id)].timestamp(),
+                    p.policy_id,
+                )
+            )
+            return items[offset : offset + limit]
+
+    def delete_policy(self, org_id: str, policy_id: str) -> bool:
+        with self._lock:
+            key = (org_id, policy_id)
+            deleted = self._policies.pop(key, None) is not None
+            if deleted:
+                self._policy_updated_at.pop(key, None)
+            return deleted
+
+    def save_policy_evaluation(self, evaluation: PolicyEvaluation) -> None:
+        with self._lock:
+            self._policy_evaluations[
+                (evaluation.org_id, evaluation.evaluation_id)
+            ] = evaluation
+
+    def list_policy_evaluations(
+        self,
+        org_id: str,
+        *,
+        policy_id: str | None = None,
+        audit_id: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[PolicyEvaluation]:
+        with self._lock:
+            items = [
+                evaluation
+                for (stored_org_id, _), evaluation in self._policy_evaluations.items()
+                if stored_org_id == org_id
+                and (policy_id is None or evaluation.policy_id == policy_id)
+                and (audit_id is None or evaluation.audit_id == audit_id)
+                and (statuses is None or evaluation.status in statuses)
+            ]
+            items.sort(
+                key=lambda e: (
+                    _ensure_utc(e.evaluated_at_utc),
+                    e.evaluation_id,
+                ),
+                reverse=True,
+            )
+            return items[offset : offset + limit]
+
 
 class SQLiteAuditStore:
     """SQLite-backed AuditStore with composite (org_id, audit_id) primary key."""
@@ -722,6 +842,47 @@ class SQLiteAuditStore:
                         """
                         CREATE INDEX IF NOT EXISTS idx_playbook_outcomes_org_monitor_status
                         ON playbook_outcomes (org_id, monitor_id, status)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS policies (
+                            org_id TEXT NOT NULL,
+                            policy_id TEXT NOT NULL,
+                            name TEXT NOT NULL,
+                            enabled INTEGER NOT NULL DEFAULT 1,
+                            is_default INTEGER NOT NULL DEFAULT 0,
+                            updated_at_utc TEXT NOT NULL,
+                            policy_json TEXT NOT NULL,
+                            PRIMARY KEY (org_id, policy_id)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_policies_org_enabled
+                        ON policies (org_id, enabled)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS policy_evaluations (
+                            org_id TEXT NOT NULL,
+                            evaluation_id TEXT NOT NULL,
+                            policy_id TEXT NOT NULL,
+                            audit_id TEXT NOT NULL,
+                            status TEXT NOT NULL,
+                            policy_version INTEGER NOT NULL,
+                            evaluated_at_utc TEXT NOT NULL,
+                            evaluation_json TEXT NOT NULL,
+                            PRIMARY KEY (org_id, evaluation_id)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_policy_evals_org_policy_audit
+                        ON policy_evaluations (org_id, policy_id, audit_id)
                         """
                     )
             finally:
@@ -1427,6 +1588,176 @@ class SQLiteAuditStore:
             finally:
                 self._close_if_ephemeral(conn)
         return [PlaybookOutcome.model_validate_json(row[0]) for row in rows]
+
+    def save_policy(self, policy: Policy) -> None:
+        """Persist or overwrite a Policy under its (org_id, policy_id) key."""
+        updated_at_utc = datetime.now(UTC).isoformat()
+        policy_json = policy.model_dump_json()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO policies (
+                            org_id, policy_id, name, enabled, is_default,
+                            updated_at_utc, policy_json
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(org_id, policy_id) DO UPDATE SET
+                            name = excluded.name,
+                            enabled = excluded.enabled,
+                            is_default = excluded.is_default,
+                            updated_at_utc = excluded.updated_at_utc,
+                            policy_json = excluded.policy_json
+                        """,
+                        (
+                            policy.org_id,
+                            policy.policy_id,
+                            policy.name,
+                            1 if policy.enabled else 0,
+                            1 if policy.is_default else 0,
+                            updated_at_utc,
+                            policy_json,
+                        ),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def get_policy(self, org_id: str, policy_id: str) -> Policy | None:
+        """Fetch a Policy strictly scoped to org_id, or None if not found."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT policy_json FROM policies WHERE org_id = ? AND policy_id = ?",
+                    (org_id, policy_id),
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        if row is None:
+            return None
+        return Policy.model_validate_json(row[0])
+
+    def list_policies_for_org(
+        self,
+        org_id: str,
+        *,
+        enabled_only: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Policy]:
+        """List org Policies, newest updated first, with pagination."""
+        clauses = ["org_id = ?"]
+        params: list[object] = [org_id]
+        if enabled_only:
+            clauses.append("enabled = 1")
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"""
+                    SELECT policy_json FROM policies
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY updated_at_utc DESC, policy_id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [*params, limit, offset],
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        return [Policy.model_validate_json(row[0]) for row in rows]
+
+    def delete_policy(self, org_id: str, policy_id: str) -> bool:
+        """Delete a Policy strictly scoped to org_id; return True if deleted."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        "DELETE FROM policies WHERE org_id = ? AND policy_id = ?",
+                        (org_id, policy_id),
+                    )
+                    return cursor.rowcount > 0
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def save_policy_evaluation(self, evaluation: PolicyEvaluation) -> None:
+        """Persist or overwrite a PolicyEvaluation under its (org_id, evaluation_id) key."""
+        evaluated_at_utc = _ensure_utc(evaluation.evaluated_at_utc).isoformat()
+        evaluation_json = evaluation.model_dump_json()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO policy_evaluations (
+                            org_id, evaluation_id, policy_id, audit_id,
+                            status, policy_version, evaluated_at_utc,
+                            evaluation_json
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(org_id, evaluation_id) DO UPDATE SET
+                            policy_id = excluded.policy_id,
+                            audit_id = excluded.audit_id,
+                            status = excluded.status,
+                            policy_version = excluded.policy_version,
+                            evaluated_at_utc = excluded.evaluated_at_utc,
+                            evaluation_json = excluded.evaluation_json
+                        """,
+                        (
+                            evaluation.org_id,
+                            evaluation.evaluation_id,
+                            evaluation.policy_id,
+                            evaluation.audit_id,
+                            evaluation.status,
+                            evaluation.policy_version,
+                            evaluated_at_utc,
+                            evaluation_json,
+                        ),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def list_policy_evaluations(
+        self,
+        org_id: str,
+        *,
+        policy_id: str | None = None,
+        audit_id: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[PolicyEvaluation]:
+        """List PolicyEvaluations for org_id, newest first, with filters."""
+        clauses = ["org_id = ?"]
+        params: list[object] = [org_id]
+        if policy_id is not None:
+            clauses.append("policy_id = ?")
+            params.append(policy_id)
+        if audit_id is not None:
+            clauses.append("audit_id = ?")
+            params.append(audit_id)
+        if statuses is not None:
+            placeholders = ", ".join("?" for _ in statuses)
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(statuses)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"""
+                    SELECT evaluation_json FROM policy_evaluations
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY evaluated_at_utc DESC, evaluation_id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [*params, limit, offset],
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        return [PolicyEvaluation.model_validate_json(row[0]) for row in rows]
 
     def backup(self, dest_path: Path | str) -> Path:
         """Create an online SQLite backup at dest_path and verify its integrity."""

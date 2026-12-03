@@ -28,6 +28,12 @@ __all__ = [
     "PlaybookOutcome",
     "PlaybookOutcomeStatus",
     "PlaybookSource",
+    "Policy",
+    "PolicyClauseResult",
+    "PolicyClauseStatus",
+    "PolicyEvaluation",
+    "PolicyEvaluationStatus",
+    "PolicyRule",
     "RemediationPatch",
     "ReviewStatus",
     "RunOutcome",
@@ -271,6 +277,8 @@ class AuditEvent(BaseModel):
 
 PlaybookSource = Literal["builtin", "org"]
 PlaybookOutcomeStatus = Literal["applied", "verified_fixed", "recurred", "dismissed"]
+PolicyEvaluationStatus = Literal["pass", "warn", "fail"]
+PolicyClauseStatus = Literal["pass", "fail"]
 
 
 class Playbook(BaseModel):
@@ -307,3 +315,57 @@ class PlaybookOutcome(BaseModel):
     status: PlaybookOutcomeStatus = "applied"
     evidence_run_id: str | None = None
     resolved_at_utc: datetime | None = None
+
+
+class PolicyRule(BaseModel):
+    """One assertion clause inside a Policy (ADR-003).
+
+    A clause fails when any finding matching ``rule_id`` (or any finding when
+    ``rule_id`` is None) has a severity worse than ``max_open_severity``.
+    ``required=False`` clauses downgrade a violation to a ``warn`` verdict.
+    """
+
+    rule_id: str | None = None
+    max_open_severity: SeverityLevel
+    required: bool = True
+    blocks_export: bool = False
+
+
+class Policy(BaseModel):
+    """Versioned, org-scoped named assertion set evaluated over audit findings (ADR-003)."""
+
+    policy_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    description: str = ""
+    version: int = Field(default=1, ge=1)
+    enabled: bool = True
+    is_default: bool = False
+    rules: list[PolicyRule] = Field(default_factory=list)
+    created_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class PolicyClauseResult(BaseModel):
+    """Per-clause verdict inside a PolicyEvaluation."""
+
+    rule_id: str | None
+    max_open_severity: SeverityLevel
+    required: bool
+    matched_findings: int = Field(ge=0)
+    worst_severity: SeverityLevel | None = None
+    status: PolicyClauseStatus = "pass"
+
+
+class PolicyEvaluation(BaseModel):
+    """Append-only, derived policy verdict anchored to an audit (ADR-003)."""
+
+    evaluation_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    policy_id: str = Field(min_length=1)
+    policy_version: int = Field(ge=1)
+    audit_id: str = Field(min_length=1)
+    monitor_id: str | None = None
+    status: PolicyEvaluationStatus = "pass"
+    clause_results: list[PolicyClauseResult] = Field(default_factory=list)
+    evaluated_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))

@@ -1,5 +1,5 @@
 # ADR-003: Policy verification v1 — org-scoped, versioned policy packs evaluated over audit findings
-- **Status:** Proposed
+- **Status:** Accepted
 - **Owner:** Justin Mafie
 
 ## Context
