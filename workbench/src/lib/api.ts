@@ -1,6 +1,9 @@
 import type {
   AuditBundle,
   AuditEvent,
+  AuditImpactResponse,
+  ComponentRegistryResponse,
+  CrawlGraph,
   DiffReport,
   DueMonitorsResult,
   IncidentListResponse,
@@ -652,6 +655,57 @@ export async function dismissPlaybookOutcome(
       token,
     },
   );
+}
+
+/**
+ * Fetch the persisted crawl graph for an audit (ADR-004). 404 when the audit
+ * predates graph persistence or the bundle is missing.
+ */
+export async function fetchAuditGraph(
+  auditId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<CrawlGraph> {
+  return requestJson<CrawlGraph>(
+    `/audits/${encodeURIComponent(auditId)}/graph`,
+    {
+      method: "GET",
+      token,
+      signal,
+    },
+  );
+}
+
+/**
+ * Fetch the per-rule impact breakdown for an audit (ADR-004).
+ */
+export async function fetchAuditImpact(
+  auditId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<AuditImpactResponse> {
+  return requestJson<AuditImpactResponse>(
+    `/audits/${encodeURIComponent(auditId)}/impact`,
+    {
+      method: "GET",
+      token,
+      signal,
+    },
+  );
+}
+
+/**
+ * Fetch the cross-audit component-fingerprint registry (ADR-004).
+ */
+export async function fetchComponentRegistry(
+  token: string,
+  signal?: AbortSignal,
+): Promise<ComponentRegistryResponse> {
+  return requestJson<ComponentRegistryResponse>("/knowledge/components?limit=100", {
+    method: "GET",
+    token,
+    signal,
+  });
 }
 
 /**

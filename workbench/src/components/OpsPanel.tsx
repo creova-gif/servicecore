@@ -2,6 +2,7 @@
 
 import React from "react";
 import type {
+  ComponentRegistryResponse,
   IncidentListResponse,
   IncidentStatus,
   OpsMetricsResponse,
@@ -16,6 +17,7 @@ export interface OpsPanelProps {
   metrics: OpsMetricsResponse | null;
   rules: RuleKnowledgeResponse | null;
   incidents: IncidentListResponse | null;
+  components: ComponentRegistryResponse | null;
   playbooks: Playbook[] | null;
   outcomes: PlaybookOutcome[] | null;
   days: number;
@@ -168,6 +170,7 @@ export function OpsPanel({
   metrics,
   rules,
   incidents,
+  components,
   playbooks,
   outcomes,
   days,
@@ -478,6 +481,59 @@ export function OpsPanel({
                       </tr>
                     );
                   })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {components ? (
+        <div>
+          <h3 className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+            Component Registry — recurring fingerprints ({components.total}
+            {components.capped ? ", scan capped" : ""})
+          </h3>
+          {components.components.length === 0 ? (
+            <p className="font-mono text-xs text-[var(--ink-muted)]">
+              No component fingerprints yet — run audits to build the
+              cross-audit registry.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="border-b-2 border-[var(--ink-primary)] text-left text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]">
+                    <th className="py-2 pr-3">Fingerprint</th>
+                    <th className="py-2 pr-3">Rules</th>
+                    <th className="py-2 pr-3 text-right">Audits</th>
+                    <th className="py-2 pr-3 text-right">Pages</th>
+                    <th className="py-2 text-right">Last seen</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {components.components.map((entry) => (
+                    <tr
+                      key={entry.component_fingerprint}
+                      className="border-b border-[var(--border-hairline)]"
+                    >
+                      <td className="py-2 pr-3 max-w-[260px] truncate font-semibold text-[var(--ink-primary)]">
+                        {entry.component_fingerprint}
+                      </td>
+                      <td className="py-2 pr-3 text-[var(--ink-soft)]">
+                        {entry.rule_ids.join(", ")}
+                      </td>
+                      <td className="py-2 pr-3 text-right tabular-nums">
+                        {entry.audits_affected}
+                      </td>
+                      <td className="py-2 pr-3 text-right tabular-nums">
+                        {entry.pages_affected}
+                      </td>
+                      <td className="py-2 text-right text-[var(--ink-muted)]">
+                        {formatTimestamp(entry.last_seen_at_utc)}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

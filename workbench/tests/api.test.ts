@@ -14,7 +14,10 @@ import {
   exportAuditSarif,
   fetchAuditDiff,
   fetchAuditEvents,
+  fetchAuditGraph,
+  fetchAuditImpact,
   fetchAudits,
+  fetchComponentRegistry,
   fetchIncidents,
   fetchKnowledgeRules,
   fetchMonitorHealth,
@@ -903,6 +906,83 @@ describe("ops intelligence API client functions", () => {
     );
     const headers = new Headers(calls[0].init?.headers);
     assert.equal(headers.get("Authorization"), "Bearer tok_i");
+  });
+
+  it("fetchAuditGraph sends GET /audits/{id}/graph with bearer token", async () => {
+    const graph = {
+      audit_id: "aud/1",
+      org_id: "org_abc",
+      root_url: "https://example.com",
+      nodes: [
+        { url: "https://example.com", kind: "html_page", scanned: true },
+      ],
+      edges: [],
+      crawled_at_utc: "2026-12-03T00:00:00Z",
+    };
+    const calls = mockFetch(() => Response.json(graph, { status: 200 }));
+
+    const res = await fetchAuditGraph("aud/1", "tok_g");
+    assert.deepEqual(res, graph);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/audits/aud%2F1/graph",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_g");
+  });
+
+  it("fetchAuditImpact sends GET /audits/{id}/impact with bearer token", async () => {
+    const impact = {
+      audit_id: "aud/1",
+      org_id: "org_abc",
+      target_url: "https://example.com",
+      rules: [
+        {
+          rule_id: "image-alt",
+          findings: 2,
+          components: 1,
+          pages: 3,
+          worst_severity: "critical",
+        },
+      ],
+    };
+    const calls = mockFetch(() => Response.json(impact, { status: 200 }));
+
+    const res = await fetchAuditImpact("aud/1", "tok_im");
+    assert.deepEqual(res, impact);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/audits/aud%2F1/impact",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_im");
+  });
+
+  it("fetchComponentRegistry sends GET /knowledge/components?limit=100", async () => {
+    const registry = {
+      org_id: "org_abc",
+      total: 1,
+      capped: false,
+      components: [
+        {
+          component_fingerprint: "fp-1",
+          rule_ids: ["image-alt"],
+          audits_affected: 2,
+          pages_affected: 3,
+          last_seen_at_utc: "2026-12-03T00:00:00Z",
+        },
+      ],
+    };
+    const calls = mockFetch(() => Response.json(registry, { status: 200 }));
+
+    const res = await fetchComponentRegistry("tok_cr");
+    assert.deepEqual(res, registry);
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/knowledge/components?limit=100",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_cr");
   });
 });
 

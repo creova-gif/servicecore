@@ -316,3 +316,57 @@ export interface PlaybookOutcomeListResponse {
   stats: PlaybookOutcomeStats;
   outcomes: PlaybookOutcome[];
 }
+
+export type GraphNodeKind = "html_page" | "pdf";
+export type GraphEdgeKind = "html_link" | "pdf_link";
+
+export interface GraphNode {
+  url: string;
+  kind: GraphNodeKind;
+  scanned: boolean;
+}
+
+export interface GraphEdge {
+  source_url: string;
+  target_url: string;
+  kind: GraphEdgeKind;
+}
+
+export interface CrawlGraph {
+  audit_id: string;
+  org_id: string;
+  root_url: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  crawled_at_utc: string;
+}
+
+export interface RuleImpactEntry {
+  rule_id: string;
+  findings: number;
+  components: number;
+  pages: number;
+  worst_severity: SeverityLevel;
+}
+
+export interface AuditImpactResponse {
+  audit_id: string;
+  org_id: string;
+  target_url: string;
+  rules: RuleImpactEntry[];
+}
+
+export interface ComponentRegistryEntry {
+  component_fingerprint: string;
+  rule_ids: string[];
+  audits_affected: number;
+  pages_affected: number;
+  last_seen_at_utc: string;
+}
+
+export interface ComponentRegistryResponse {
+  org_id: string;
+  total: number;
+  capped: boolean;
+  components: ComponentRegistryEntry[];
+}
