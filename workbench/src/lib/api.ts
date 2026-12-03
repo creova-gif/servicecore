@@ -3,6 +3,7 @@ import type {
   AuditEvent,
   DiffReport,
   DueMonitorsResult,
+  IncidentListResponse,
   MonitorHealthResponse,
   MonitorRunRecord,
   MonitorRunResult,
@@ -560,6 +561,24 @@ export async function fetchKnowledgeRules(
     token,
     signal,
   });
+}
+
+/**
+ * Fetch derived incident history (regression episodes) for the tenant.
+ */
+export async function fetchIncidents(
+  token: string,
+  days = 90,
+  signal?: AbortSignal,
+): Promise<IncidentListResponse> {
+  return requestJson<IncidentListResponse>(
+    `/incidents?days=${encodeURIComponent(String(days))}&limit=50`,
+    {
+      method: "GET",
+      token,
+      signal,
+    },
+  );
 }
 
 /**

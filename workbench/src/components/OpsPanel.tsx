@@ -2,6 +2,8 @@
 
 import React from "react";
 import type {
+  IncidentListResponse,
+  IncidentStatus,
   OpsMetricsResponse,
   RuleKnowledgeResponse,
   SeverityLevel,
@@ -10,6 +12,7 @@ import type {
 export interface OpsPanelProps {
   metrics: OpsMetricsResponse | null;
   rules: RuleKnowledgeResponse | null;
+  incidents: IncidentListResponse | null;
   days: number;
   onDaysChange: (days: number) => void;
   onRefresh: () => void;
@@ -23,6 +26,14 @@ const SEVERITY_GLYPHS: Record<SeverityLevel, string> = {
   serious: "▲",
   moderate: "■",
   minor: "◇",
+};
+
+const INCIDENT_STATUS_COLORS: Record<
+  IncidentStatus,
+  { fg: string; bg: string }
+> = {
+  open: { fg: "var(--accent-critical)", bg: "var(--accent-critical-tint)" },
+  resolved: { fg: "var(--accent-verify)", bg: "var(--accent-verify-tint)" },
 };
 
 const SEVERITY_COLORS: Record<SeverityLevel, { fg: string; bg: string }> = {
@@ -112,6 +123,7 @@ function MetricCard({
 export function OpsPanel({
   metrics,
   rules,
+  incidents,
   days,
   onDaysChange,
   onRefresh,
@@ -275,6 +287,79 @@ export function OpsPanel({
               hint="open regression episodes"
             />
           </dl>
+        </div>
+      ) : null}
+
+      {incidents ? (
+        <div>
+          <h3 className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+            Incident History — regression episodes ({incidents.total}
+            {incidents.monitors_capped ? ", monitor scan capped" : ""})
+          </h3>
+          {incidents.incidents.length === 0 ? (
+            <p className="font-mono text-xs text-[var(--ink-muted)]">
+              No incidents in this window — monitors have not reported
+              regressions.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="border-b-2 border-[var(--ink-primary)] text-left text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--ink-muted)]">
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3">Target</th>
+                    <th className="py-2 pr-3">Opened</th>
+                    <th className="py-2 pr-3 text-right">Regressions</th>
+                    <th className="py-2 pr-3 text-right">Fixed</th>
+                    <th className="py-2 pr-3 text-right">Duration</th>
+                    <th className="py-2 text-right">Resolved</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {incidents.incidents.map((incident) => {
+                    const colors = INCIDENT_STATUS_COLORS[incident.status];
+                    return (
+                      <tr
+                        key={incident.incident_id}
+                        className="border-b border-[var(--border-hairline)]"
+                      >
+                        <td className="py-2 pr-3">
+                          <span
+                            className="inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                            style={{
+                              color: colors.fg,
+                              backgroundColor: colors.bg,
+                              borderColor: colors.fg,
+                            }}
+                          >
+                            {incident.status === "open" ? "● OPEN" : "RESOLVED"}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-3 max-w-[220px] truncate text-[var(--ink-primary)]">
+                          {incident.target_url}
+                        </td>
+                        <td className="py-2 pr-3 text-[var(--ink-muted)]">
+                          {formatTimestamp(incident.opened_at_utc)}
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums">
+                          {incident.new_regressions}
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums">
+                          {incident.fixed_count}
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums">
+                          {formatHours(incident.duration_hours)}
+                        </td>
+                        <td className="py-2 text-right text-[var(--ink-muted)]">
+                          {formatTimestamp(incident.resolved_at_utc)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : null}
 
