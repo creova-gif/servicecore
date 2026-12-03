@@ -36,6 +36,7 @@ _ALERT_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
 
 __all__ = [
     "DueMonitorsResult",
+    "MonitorRunFailedPayload",
     "RegressionAlertPayload",
     "build_regression_alert",
     "dispatch_webhook_alert",
@@ -58,6 +59,18 @@ class RegressionAlertPayload(BaseModel):
     new_regressions_count: int = Field(ge=0)
     rule_ids: list[str] = Field(default_factory=list)
     triggered_at_utc: datetime
+    text: str = Field(min_length=1)
+
+
+class MonitorRunFailedPayload(BaseModel):
+    """Webhook payload emitted when a monitor run fails (scan or post-run error)."""
+
+    monitor_id: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    target_url: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    error: str = Field(min_length=1)
+    run_at_utc: datetime
     text: str = Field(min_length=1)
 
 
@@ -140,10 +153,11 @@ def verify_webhook_signature(
 
 def dispatch_webhook_alert(
     webhook_url: str,
-    payload: RegressionAlertPayload,
+    payload: BaseModel,
     *,
     signing_secret: str | None = None,
     client: httpx.Client | None = None,
+    event: str = "monitor.regression",
 ) -> bool:
     """Validate webhook_url against SSRF and POST the alert payload, returning True on 2xx."""
     validated_url = validate_public_url(webhook_url)
@@ -158,7 +172,7 @@ def dispatch_webhook_alert(
     ts = str(int(time.time()))
     headers = {
         "Content-Type": "application/json",
-        "X-ServiceCore-Event": "monitor.regression",
+        "X-ServiceCore-Event": event,
         "X-ServiceCore-Timestamp": ts,
     }
     if secret:
@@ -212,11 +226,12 @@ def _resolve_webhook_secret(
 
 def _dispatch_alert_with_retry(
     webhook_url: str,
-    payload: RegressionAlertPayload,
+    payload: BaseModel,
     *,
     signing_secret: str | None,
     client: httpx.Client | None,
     delays: tuple[float, ...] = _ALERT_RETRY_DELAYS,
+    event: str = "monitor.regression",
 ) -> tuple[bool, int]:
     """POST the alert with bounded retries on transient failures.
 
@@ -232,6 +247,7 @@ def _dispatch_alert_with_retry(
                 payload,
                 signing_secret=signing_secret,
                 client=client,
+                event=event,
             ):
                 return True, attempt + 1
         except SSRFBlockedError:
@@ -317,6 +333,92 @@ def _record_run_failure(
     return updated_monitor
 
 
+def _notify_run_failure(
+    store: AuditStore,
+    monitor: MonitorSchedule,
+    run_record: MonitorRunRecord,
+    *,
+    error: str,
+    now: datetime,
+    webhook_url: str | None,
+    webhook_secret: str | None,
+    client: httpx.Client | None,
+    delays: tuple[float, ...],
+) -> None:
+    """Dispatch a signed ``monitor_run.failed`` event to the monitor's webhook.
+
+    Reuses the regression alert dispatch/retry/signing path. The monitor's
+    cadence bounds notification frequency — a persistently failing target
+    alerts once per scheduled run, which is the intended failure-visibility
+    behavior. Skipped silently when the monitor was deleted mid-run or has
+    no webhook configured; dispatch failures are recorded as alert.failed
+    events but never mask the original run failure.
+    """
+    fresh = store.get_monitor(monitor.org_id, monitor.monitor_id)
+    if fresh is None:
+        return
+    effective_webhook_url = webhook_url or fresh.webhook_url
+    if effective_webhook_url is None:
+        return
+    payload = MonitorRunFailedPayload(
+        monitor_id=fresh.monitor_id,
+        org_id=fresh.org_id,
+        target_url=fresh.target_url,
+        run_id=run_record.run_id,
+        error=error[:500],
+        run_at_utc=run_record.run_at_utc,
+        text=(
+            f"Monitor run failed for {fresh.target_url} "
+            f"(monitor {fresh.monitor_id}): {error[:200]}"
+        ),
+    )
+    secret, unresolvable_ref = _resolve_webhook_secret(fresh, webhook_secret)
+    event_detail: dict[str, object] = {
+        "event": "monitor_run.failed",
+        "payload": payload.model_dump(mode="json"),
+        "webhook_url": effective_webhook_url,
+        "signed": bool(secret),
+    }
+    if fresh.webhook_secret_ref is not None:
+        event_detail["webhook_secret_ref"] = fresh.webhook_secret_ref
+    if unresolvable_ref:
+        event_detail["reason"] = (
+            f"webhook_secret_ref '{fresh.webhook_secret_ref}' is not resolvable; "
+            "failure alert not sent (fail-closed)"
+        )
+        event_detail["attempts"] = 0
+        _record_alert_event(
+            store,
+            monitor.org_id,
+            f"monitor:{monitor.monitor_id}",
+            "alert.failed",
+            event_detail,
+        )
+        return
+    try:
+        delivered, attempts_made = _dispatch_alert_with_retry(
+            effective_webhook_url,
+            payload,
+            signing_secret=secret,
+            client=client,
+            delays=delays,
+            event="monitor_run.failed",
+        )
+    except Exception as exc:  # noqa: BLE001 - notification must not mask run failure
+        logger.warning("monitor_run.failed dispatch error: %s", exc)
+        delivered, attempts_made = False, 0
+    event_detail["attempts"] = attempts_made
+    if not delivered:
+        event_detail["reason"] = "dispatch failed after retries"
+    _record_alert_event(
+        store,
+        monitor.org_id,
+        f"monitor:{monitor.monitor_id}",
+        "alert.delivered" if delivered else "alert.failed",
+        event_detail,
+    )
+
+
 def execute_monitor_run(
     store: AuditStore,
     monitor: MonitorSchedule,
@@ -359,6 +461,17 @@ def execute_monitor_run(
     except Exception as exc:
         updated_monitor = _record_run_failure(
             store, monitor, run_record, now=current_now, error=str(exc)
+        )
+        _notify_run_failure(
+            store,
+            monitor,
+            run_record,
+            error=str(exc),
+            now=current_now,
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+            client=client,
+            delays=alert_retry_delays,
         )
         if propagate_errors:
             raise
@@ -461,6 +574,17 @@ def execute_monitor_run(
     except Exception as exc:
         updated_monitor = _record_run_failure(
             store, monitor, run_record, now=current_now, error=str(exc)
+        )
+        _notify_run_failure(
+            store,
+            monitor,
+            run_record,
+            error=str(exc),
+            now=current_now,
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+            client=client,
+            delays=alert_retry_delays,
         )
         if propagate_errors:
             raise

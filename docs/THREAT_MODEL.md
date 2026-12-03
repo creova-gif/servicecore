@@ -12,7 +12,7 @@
 - **Client → API:** Untrusted tenants; every tenant-scoped route requires an HMAC-SHA256 bearer token and filters strictly by `org_id`.
 - **Scheduler → API:** Untrusted network callers hitting `POST /monitors/run-due`; `X-Scheduler-Key` is an *alternative* authenticator scoped to a single org via `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` and is only consulted when no `Authorization` header is present.
 - **API/CLI → Target URLs:** Monitor `target_url` and `webhook_url` values are validated by `validate_public_url` (SSRF) on write *and* on dispatch; DNS resolution must yield only global IPs.
-- **Webhook consumer:** Receives HMAC-SHA256-signed `monitor.regression` payloads; signature verification (`verify_webhook_signature`) enforces a 300-second replay window.
+- **Webhook consumer:** Receives HMAC-SHA256-signed `monitor.regression` and `monitor_run.failed` payloads; signature verification (`verify_webhook_signature`) enforces a 300-second replay window.
 - **Secret material:** `SERVICECORE_AUTH_SECRET`, `SERVICECORE_WEBHOOK_SECRET[_<ORG>_<REF>]`, `SERVICECORE_SCHEDULER_KEY_<ORG_ID>`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY` — env/secret-manager only, never persisted in the DB or emitted in events/logs. `webhook_secret_ref` stores only the *name* of the env var, never the secret.
 - **Client → Gateway → Sandbox → Secret Manager / Storage:** GCP Secret Manager + OIDC for cloud deployments.
 

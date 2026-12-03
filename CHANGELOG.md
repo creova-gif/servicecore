@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Service Operational Intelligence (Waves 20+):**
+  - Read layer: `GET /monitors/{monitor_id}/health`, `GET /knowledge/rules`, `GET /ops/metrics?days=N`, and `GET /incidents` (derived regression episodes from monitor run records).
+  - Workbench Ops panel: metrics window selector, audit-operations and monitor-reliability cards, incident history table, and per-rule service knowledge; per-monitor health drill-down in the run-history expansion.
+  - `monitor_run.failed` webhook notifications: failed monitor runs now dispatch a signed `MonitorRunFailedPayload` to the monitor's configured webhook (same retry/signing/fail-closed secret-ref path as regression alerts); replayable via `servicecore alert-replay`.
 - **Wave 19 — Monitor Autonomy, Alert Durability & Retention:**
   - Autonomous monitor execution: `POST /monitors/run-due` now runs due monitors end-to-end with per-monitor failure isolation, a `max_runs` bound, and `truncated`/`remaining_due` backlog markers in the `DueMonitorsResult` response.
   - Scheduler auth: `X-Scheduler-Key` header authenticated against `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` env vars (checked only when no `Authorization` header is present) for Cloud Scheduler/cron triggers.

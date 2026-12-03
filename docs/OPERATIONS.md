@@ -167,7 +167,7 @@ An audit is deleted only when it is older than the cutoff AND unsigned (`evidenc
 
 ### Alert Replay (`servicecore alert-replay`)
 
-Re-dispatch a recorded `alert.delivered`/`alert.failed` webhook payload by its `AuditEvent` id:
+Re-dispatch a recorded `alert.delivered`/`alert.failed` webhook payload by its `AuditEvent` id. Both `monitor.regression` alerts and `monitor_run.failed` notifications are replayable — the event kind is read from `detail.event` (defaulting to `monitor.regression` for older events):
 
 ```bash
 SERVICECORE_WEBHOOK_SECRET=... \
@@ -244,7 +244,7 @@ curl -s \
 
 Each `AuditEvent` records:
 - `event_id`, `org_id`, `audit_id`, `actor_sub`, `action`, `detail`, and `created_at_utc`
-- `action`: `finding.reviewed`, `finding.bulk_reviewed`, `audit.exported`, `audit.exported_pdf`, `audit.published_github`, plus monitor-lifecycle actions `alert.delivered`, `alert.failed` (`actor_sub="system:monitor-scheduler"`, JSON `detail` with `{payload, webhook_url, attempts, signed}`), and `monitor.run_failed` (keyed to `audit_id="monitor:{monitor_id}"`)
+- `action`: `finding.reviewed`, `finding.bulk_reviewed`, `audit.exported`, `audit.exported_pdf`, `audit.published_github`, plus monitor-lifecycle actions `alert.delivered`, `alert.failed` (`actor_sub="system:monitor-scheduler"`, JSON `detail` with `{payload, webhook_url, attempts, signed}` and `event` for non-regression payloads such as `monitor_run.failed`), and `monitor.run_failed` (keyed to `audit_id="monitor:{monitor_id}"`)
 - `actor_sub`: The authenticated `sub` claim from the bearer token (or `system:monitor-scheduler` for automated monitor events)
 - `details`: Structured metadata (e.g., `finding_id`, `status`, `evidence_digest`, `repo`, or `created_issues`)
 
