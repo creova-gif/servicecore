@@ -212,13 +212,14 @@ class ClaudeSynthesizer:
         model: str = "claude-sonnet-4-20250514",
         max_attempts: int = 3,
         base_backoff_seconds: float = 0.5,
+        deterministic_only: bool = False,
     ) -> None:
         if client is not None:
             self._client: Any | None = client
-        elif os.environ.get("ANTHROPIC_API_KEY"):
-            self._client = anthropic.Anthropic()
-        else:
+        elif deterministic_only or not os.environ.get("ANTHROPIC_API_KEY"):
             self._client = None
+        else:
+            self._client = anthropic.Anthropic()
         self._model = model
         self._max_attempts = max(1, max_attempts)
         self._base_backoff_seconds = max(0.0, base_backoff_seconds)

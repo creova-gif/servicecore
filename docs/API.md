@@ -161,6 +161,15 @@ Per-audit crawl topology persisted as operational metadata beside the signed `Au
 | `GET` | `/audits/{audit_id}/impact` | Bearer | Per-rule impact breakdown for one audit: `findings`, distinct `components`/`pages`, `worst_severity` per `rule_id`, sorted by findings desc. |
 | `GET` | `/knowledge/components` | Bearer | Cross-audit component-fingerprint registry over the 500 most recent org audits (`capped` flag): per `component_fingerprint` → `rule_ids`, `audits_affected`, `pages_affected`, `last_seen_at_utc`. Filters: `rule_id`, `component_fingerprint`, `limit`/`offset`. |
 
+### Defensibility report
+
+Org-scoped export composing knowledge depth, operational reliability, policy verification, playbook outcomes, integration coverage, and the packaged golden-set benchmark scorecard (`smb-accessibility-benchmark-v1`, run once per process with deterministic synthesis — no LLM calls on the request path).
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/defensibility` | Bearer | Structured defensibility report (`days` `1..365`, default `30`): audits/rules/components tracked, signed-evidence counts, monitor reliability, policy totals + verdict distribution, playbook outcome stats + holds rate, monitor/webhook coverage, benchmark scorecard (`precision`, `recall`, `unverified_claims`, `gate_passed`), `capped` flag. |
+| `GET` | `/defensibility/markdown` | Bearer | Same report rendered as branded markdown (`text/markdown`): scope & method, per-section figures, validation scorecard, limitations, version stamp, disclaimer footer. |
+
 ### Billing
 
 | Method | Path | Auth | Description |

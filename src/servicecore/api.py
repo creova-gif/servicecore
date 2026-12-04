@@ -45,6 +45,11 @@ from servicecore.auth import (
     validate_scheduler_key_env as validate_scheduler_key_env,  # noqa: PLC0414
 )
 from servicecore.cli import run_audit
+from servicecore.defensibility import (
+    DefensibilityReport,
+    build_org_defensibility,
+    render_defensibility_markdown,
+)
 from servicecore.digest import DigestReport, build_org_digest, render_digest_markdown
 from servicecore.exporter import (
     diff_bundles,
@@ -58,6 +63,7 @@ from servicecore.github_publisher import PublishedIssue, publish_bundle_to_githu
 from servicecore.incidents import IncidentRecord, derive_incidents
 from servicecore.ops import (
     collect_monitor_runs,
+    compute_component_registry,
     compute_ops_snapshot,
     compute_rule_knowledge,
 )
@@ -494,13 +500,6 @@ class _RuleImpactAcc(TypedDict):
     pages: set[str]
     worst_rank: int
     worst_severity: SeverityLevel
-
-
-class _ComponentAcc(TypedDict):
-    rule_ids: set[str]
-    audits: set[str]
-    pages: set[str]
-    last_seen: datetime
 
 
 def _enforce_rate_limit(request: Request, key: str) -> None:
@@ -1182,6 +1181,30 @@ def create_app(
             media_type="text/markdown; charset=utf-8",
         )
 
+    @app.get("/defensibility", response_model=DefensibilityReport)
+    def org_defensibility_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        days: int = Query(default=30, ge=1, le=365),
+    ) -> DefensibilityReport:
+        """Org-scoped defensibility report: knowledge + reliability + validation."""
+        active_store: AuditStore = request.app.state.store
+        return build_org_defensibility(active_store, tenant.org_id, days=days)
+
+    @app.get("/defensibility/markdown", response_class=PlainTextResponse)
+    def org_defensibility_markdown_endpoint(
+        request: Request,
+        tenant: CurrentTenant,
+        days: int = Query(default=30, ge=1, le=365),
+    ) -> PlainTextResponse:
+        """Same defensibility report rendered as branded markdown."""
+        active_store: AuditStore = request.app.state.store
+        report = build_org_defensibility(active_store, tenant.org_id, days=days)
+        return PlainTextResponse(
+            render_defensibility_markdown(report),
+            media_type="text/markdown; charset=utf-8",
+        )
+
     @app.get("/playbooks", response_model=list[Playbook])
     def list_playbooks_endpoint(
         request: Request,
@@ -1726,46 +1749,27 @@ def create_app(
         flags when the scan window truncated.
         """
         active_store: AuditStore = request.app.state.store
-        bundles = active_store.list_for_org(tenant.org_id, limit=500)
-        aggregates: dict[str, _ComponentAcc] = {}
-        for bundle in bundles:
-            for finding in bundle.findings:
-                if rule_id is not None and finding.rule_id != rule_id:
-                    continue
-                if (
-                    component_fingerprint is not None
-                    and finding.component_fingerprint != component_fingerprint
-                ):
-                    continue
-                entry = aggregates.setdefault(
-                    finding.component_fingerprint,
-                    {
-                        "rule_ids": set(),
-                        "audits": set(),
-                        "pages": set(),
-                        "last_seen": bundle.created_at_utc,
-                    },
-                )
-                entry["rule_ids"].add(finding.rule_id)
-                entry["audits"].add(bundle.audit_id)
-                entry["pages"].add(finding.target_url)
-                entry["last_seen"] = max(entry["last_seen"], bundle.created_at_utc)
+        data, capped = compute_component_registry(
+            active_store,
+            tenant.org_id,
+            rule_id=rule_id,
+            component_fingerprint=component_fingerprint,
+        )
         entries = [
             ComponentRegistryEntry(
-                component_fingerprint=fp,
-                rule_ids=sorted(entry["rule_ids"]),
-                audits_affected=len(entry["audits"]),
-                pages_affected=len(entry["pages"]),
-                last_seen_at_utc=entry["last_seen"],
+                component_fingerprint=e.component_fingerprint,
+                rule_ids=e.rule_ids,
+                audits_affected=e.audits_affected,
+                pages_affected=e.pages_affected,
+                last_seen_at_utc=e.last_seen_at_utc,
             )
-            for fp, entry in aggregates.items()
+            for e in data
         ]
-        entries.sort(key=lambda e: (-e.audits_affected, e.component_fingerprint))
         total = len(entries)
         return ComponentRegistryResponse(
             org_id=tenant.org_id,
             total=total,
-            capped=len(bundles) >= 500,
+            capped=capped,
             components=entries[offset : offset + limit],
         )
 
