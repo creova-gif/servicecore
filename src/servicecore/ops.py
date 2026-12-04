@@ -31,6 +31,7 @@ class OpsSnapshot:
     """Computed audit + monitor operational metrics for one org window."""
 
     audits_created: int = 0
+    signed_audits: int = 0
     total_findings: int = 0
     pending_findings: int = 0
     reviewed_findings: int = 0
@@ -98,6 +99,7 @@ def compute_ops_snapshot(
 
     all_audits, audits_capped = _collect_org_audits(store, org_id)
     audits_created = 0
+    signed_audits = 0
     total_findings = 0
     pending_findings = 0
     reviewed_findings = 0
@@ -110,6 +112,8 @@ def compute_ops_snapshot(
         if bundle.created_at_utc < cutoff:
             continue
         audits_created += 1
+        if bundle.evidence_digest is not None and bundle.signed_at_utc is not None:
+            signed_audits += 1
         total_findings += len(bundle.findings)
         review_status = {r.finding_id: r.status for r in bundle.reviews}
         for finding in bundle.findings:
@@ -160,6 +164,7 @@ def compute_ops_snapshot(
 
     return OpsSnapshot(
         audits_created=audits_created,
+        signed_audits=signed_audits,
         total_findings=total_findings,
         pending_findings=pending_findings,
         reviewed_findings=reviewed_findings,
@@ -305,6 +310,68 @@ def collect_monitor_runs(
     return MonitorRunWindow(
         monitors=monitors, runs_by_monitor=runs_by_monitor, capped=capped
     )
+
+
+@dataclass
+class ComponentRegistryEntryData:
+    """Cross-audit component-fingerprint aggregate (ADR-004)."""
+
+    component_fingerprint: str
+    rule_ids: list[str]
+    audits_affected: int
+    pages_affected: int
+    last_seen_at_utc: datetime
+
+
+def compute_component_registry(
+    store: AuditStore,
+    org_id: str,
+    *,
+    rule_id: str | None = None,
+    component_fingerprint: str | None = None,
+    audit_limit: int = 500,
+) -> tuple[list[ComponentRegistryEntryData], bool]:
+    """Aggregate component fingerprints across the most recent org audits.
+
+    Returns ``(entries, capped)`` where entries are sorted by descending
+    ``audits_affected`` and ``capped`` flags when the audit window truncated.
+    """
+    bundles = store.list_for_org(org_id, limit=audit_limit)
+    aggregates: dict[str, dict[str, Any]] = {}
+    for bundle in bundles:
+        for finding in bundle.findings:
+            if rule_id is not None and finding.rule_id != rule_id:
+                continue
+            if (
+                component_fingerprint is not None
+                and finding.component_fingerprint != component_fingerprint
+            ):
+                continue
+            entry = aggregates.setdefault(
+                finding.component_fingerprint,
+                {
+                    "rule_ids": set(),
+                    "audits": set(),
+                    "pages": set(),
+                    "last_seen": bundle.created_at_utc,
+                },
+            )
+            entry["rule_ids"].add(finding.rule_id)
+            entry["audits"].add(bundle.audit_id)
+            entry["pages"].add(finding.target_url)
+            entry["last_seen"] = max(entry["last_seen"], bundle.created_at_utc)
+    entries = [
+        ComponentRegistryEntryData(
+            component_fingerprint=fp,
+            rule_ids=sorted(entry["rule_ids"]),
+            audits_affected=len(entry["audits"]),
+            pages_affected=len(entry["pages"]),
+            last_seen_at_utc=entry["last_seen"],
+        )
+        for fp, entry in aggregates.items()
+    ]
+    entries.sort(key=lambda e: (-e.audits_affected, e.component_fingerprint))
+    return entries, len(bundles) >= audit_limit
 
 
 def compute_playbook_outcome_stats(
