@@ -1857,6 +1857,7 @@ export function WorkbenchLayout({
                 playbooks={opsPlaybooks}
                 outcomes={opsOutcomes}
                 policies={opsPolicies}
+                token={authToken}
                 days={opsDays}
                 onDaysChange={setOpsDays}
                 onRefresh={() => setOpsRefreshTick((tick) => tick + 1)}

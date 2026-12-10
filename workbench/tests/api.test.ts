@@ -18,6 +18,8 @@ import {
   fetchAuditImpact,
   fetchAudits,
   fetchComponentRegistry,
+  fetchDefensibilityMarkdown,
+  fetchDigestMarkdown,
   fetchIncidents,
   fetchKnowledgeRules,
   fetchMonitorHealth,
@@ -985,6 +987,44 @@ describe("ops intelligence API client functions", () => {
     );
     const headers = new Headers(calls[0].init?.headers);
     assert.equal(headers.get("Authorization"), "Bearer tok_cr");
+  });
+
+  it("fetchDigestMarkdown sends GET /digest/markdown?days=N", async () => {
+    const calls = mockFetch(
+      () =>
+        new Response("# Digest\n", {
+          status: 200,
+          headers: { "Content-Type": "text/markdown" },
+        }),
+    );
+
+    const res = await fetchDigestMarkdown("tok_dg", 30);
+    assert.equal(res, "# Digest\n");
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/digest/markdown?days=30",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_dg");
+  });
+
+  it("fetchDefensibilityMarkdown sends GET /defensibility/markdown?days=N", async () => {
+    const calls = mockFetch(
+      () =>
+        new Response("# Defensibility\n", {
+          status: 200,
+          headers: { "Content-Type": "text/markdown" },
+        }),
+    );
+
+    const res = await fetchDefensibilityMarkdown("tok_df", 7);
+    assert.equal(res, "# Defensibility\n");
+    assert.equal(
+      calls[0].url,
+      "http://localhost:8000/defensibility/markdown?days=7",
+    );
+    const headers = new Headers(calls[0].init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer tok_df");
   });
 
   it("fetchPolicies sends GET /policies with bearer token", async () => {

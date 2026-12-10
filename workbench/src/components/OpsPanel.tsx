@@ -14,6 +14,10 @@ import type {
   RuleKnowledgeResponse,
   SeverityLevel,
 } from "@/types/audit";
+import {
+  fetchDefensibilityMarkdown,
+  fetchDigestMarkdown,
+} from "@/lib/api";
 
 export interface OpsPanelProps {
   metrics: OpsMetricsResponse | null;
@@ -23,6 +27,7 @@ export interface OpsPanelProps {
   playbooks: Playbook[] | null;
   outcomes: PlaybookOutcome[] | null;
   policies: Policy[] | null;
+  token: string | null;
   days: number;
   onDaysChange: (days: number) => void;
   onRefresh: () => void;
@@ -186,6 +191,7 @@ export function OpsPanel({
   playbooks,
   outcomes,
   policies,
+  token,
   days,
   onDaysChange,
   onRefresh,
@@ -199,7 +205,42 @@ export function OpsPanel({
   const [expandedPolicyId, setExpandedPolicyId] = React.useState<
     string | null
   >(null);
+  const [downloadingReport, setDownloadingReport] = React.useState<
+    "digest" | "defensibility" | null
+  >(null);
+  const [reportError, setReportError] = React.useState<string | null>(null);
   const audits = metrics?.audits ?? null;
+
+  async function downloadReport(kind: "digest" | "defensibility") {
+    if (!token || downloadingReport) {
+      return;
+    }
+    setDownloadingReport(kind);
+    setReportError(null);
+    try {
+      const markdown =
+        kind === "digest"
+          ? await fetchDigestMarkdown(token, days)
+          : await fetchDefensibilityMarkdown(token, days);
+      const blob = new Blob([markdown], {
+        type: "text/markdown;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `servicecore-${kind}-${days}d.md`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Report download failed.";
+      setReportError(message);
+    } finally {
+      setDownloadingReport(null);
+    }
+  }
   const monitors = metrics?.monitors ?? null;
 
   return (
@@ -801,6 +842,39 @@ export function OpsPanel({
           )}
         </div>
       ) : null}
+
+      <div className="space-y-2">
+        <h3 className="text-[11px] font-mono font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+          Reports — markdown exports (last {days}d)
+        </h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void downloadReport("digest")}
+            disabled={!token || downloadingReport !== null}
+            className="min-h-[44px] lg:min-h-[28px] px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+          >
+            {downloadingReport === "digest"
+              ? "Downloading…"
+              : "Digest ↓"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadReport("defensibility")}
+            disabled={!token || downloadingReport !== null}
+            className="min-h-[44px] lg:min-h-[28px] px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+          >
+            {downloadingReport === "defensibility"
+              ? "Downloading…"
+              : "Defensibility ↓"}
+          </button>
+          {reportError ? (
+            <p className="font-mono text-[11px] text-[var(--accent-critical)]">
+              {reportError}
+            </p>
+          ) : null}
+        </div>
+      </div>
     </section>
   );
 }
