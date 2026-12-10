@@ -437,6 +437,47 @@ export async function exportAuditCsv(
   return res.text();
 }
 
+async function requestText(
+  path: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  if (!res.ok) {
+    const detail = await parseErrorDetail(res);
+    throw new ApiError(res.status, detail);
+  }
+  return res.text();
+}
+
+/**
+ * Fetch the org executive digest rendered as markdown.
+ */
+export async function fetchDigestMarkdown(
+  token: string,
+  days?: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  const query = days !== undefined ? `?days=${days}` : "";
+  return requestText(`/digest/markdown${query}`, token, signal);
+}
+
+/**
+ * Fetch the org defensibility report rendered as markdown.
+ */
+export async function fetchDefensibilityMarkdown(
+  token: string,
+  days?: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  const query = days !== undefined ? `?days=${days}` : "";
+  return requestText(`/defensibility/markdown${query}`, token, signal);
+}
+
 /**
  * Fetch persisted MonitorRunRecords for a monitor, newest first.
  */
