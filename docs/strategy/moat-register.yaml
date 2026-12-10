@@ -1,0 +1,146 @@
+# Machine-readable moat register. Update on every meaningful milestone.
+# Levels: M0 hypothesis, M1 research, M2 prototype, M3 verified,
+# M4 commercial, M5 compounding, M6 durable.
+version: 1
+last_updated: "2026-12-10"
+moats:
+  - id: MOAT-PROCESS-POWER
+    category: process_power
+    objective: Deterministic scan->evidence->review->signed-export->monitor loop
+    hypothesis: Generic AI wrappers cannot reproduce digest-verifiable audit evidence
+    capabilities:
+      - src/servicecore/scanners.py
+      - src/servicecore/crawler.py
+      - src/servicecore/exporter.py
+      - src/servicecore/sarif.py
+      - src/servicecore/alerts.py
+      - src/servicecore/playbooks.py
+      - src/servicecore/policies.py
+    status: M3
+    evidence:
+      - "220 pytest, mypy --strict, ruff in CI"
+      - "benchmark gate: precision=1.0 recall=1.0 unverified_claims=0 (SMB corpus)"
+      - "docs/adr/002-playbooks-v1.md, 003-policy-verification-v1.md, 004-dependency-intelligence-v1.md"
+    ip: "canonical evidence-digest scheme; benchmark corpus"
+    commercial_value: "core paid product surface"
+    evaluation: "src/servicecore/benchmark.py via evals/ shims; CI gate"
+    benchmark_baseline: "SMB corpus precision/recall"
+    acceptance_threshold: "precision=1.0, recall=1.0, unverified_claims=0"
+    latest_result: "gate green on main (PR #49)"
+    remaining_risks: ["rule coverage breadth", "PDF scanner depth"]
+    next_milestone: "expand corpus beyond 5 SMB sites; customer-design-partner audits"
+
+  - id: MOAT-OPERATIONAL-INTELLIGENCE
+    category: switching_costs
+    objective: Per-org accumulated knowledge makes the product more valuable over time
+    hypothesis: Component registry, rule knowledge, playbook outcomes, policy verdicts compound per customer
+    capabilities:
+      - src/servicecore/ops.py
+      - src/servicecore/defensibility.py
+      - src/servicecore/digest.py
+      - audit_graphs persistence (store.py)
+      - GET /knowledge/components, /knowledge/rules, /ops, /defensibility
+    status: M2
+    evidence:
+      - "all read models shipped and auth-gated (PRs #24-#49)"
+      - "workbench surfaces for every read model (PRs #47-#48)"
+    ip: "org-scoped operational schema; defensibility report composition"
+    commercial_value: "retention; Team/Enterprise tier justification"
+    evaluation: "defensibility report + ops metrics endpoints"
+    benchmark_baseline: "none yet — needs customer history"
+    acceptance_threshold: "M4: >=1 paying org with >90 days accumulated history"
+    latest_result: "read layer complete; registry computed per request"
+    remaining_risks:
+      - "no persistence/materialization of component registry"
+      - "no graph diffing across audits"
+      - "no customer evidence of compounding value"
+    next_milestone: "persist component registry; first design-partner onboarding"
+
+  - id: MOAT-BRAND-TRUST
+    category: brand_trust
+    objective: Signed, digest-verifiable evidence as the product's core claim
+    hypothesis: Buyers of accessibility services distrust unverifiable AI reports
+    capabilities:
+      - canonical SHA-256 evidence digest + servicecore verify
+      - docs/THREAT_MODEL.md, docs/VOICE.md claims register
+      - defensibility report Scope & Method + Limitations sections
+      - benchmark scorecard in defensibility export
+    status: M3
+    evidence:
+      - "digest verification in tests; SARIF + GitHub publishing shipped"
+      - "honest-limitations copy enforced on site + docs"
+    ip: "verification semantics + claims register"
+    commercial_value: "enterprise procurement enablement"
+    evaluation: "manual + benchmark scorecard"
+    benchmark_baseline: "n/a"
+    acceptance_threshold: "M4: enterprise customer cites evidence pack in procurement"
+    latest_result: "evidence pipeline verified end-to-end"
+    remaining_risks: ["third-party attestation absent", "no customer references yet"]
+    next_milestone: "publish verification methodology page; first customer evidence pack"
+
+  - id: MOAT-PROPRIETARY-RESOURCES
+    category: proprietary_resources
+    objective: Original rule knowledge, corpus, and evaluation assets
+    hypothesis: Accumulated rule+component knowledge becomes a licensed asset
+    capabilities: ["rule scanners", "benchmark corpus", "evals/ + benchmark.py"]
+    status: M1
+    evidence: ["SMB corpus is original; rule set original to this codebase"]
+    ip: "benchmark corpus; rule definitions (MIT — see IP_AND_LICENSING)"
+    commercial_value: "future data licensing / enterprise calibration"
+    evaluation: "evals runner"
+    benchmark_baseline: "SMB corpus"
+    acceptance_threshold: "M3: corpus >=50 sites across >=3 verticals"
+    latest_result: "5-site SMB corpus only"
+    remaining_risks: ["corpus too small to be a moat", "MIT license limits proprietary claims on code"]
+    next_milestone: "expand corpus; document what stays proprietary vs open-core"
+
+  - id: MOAT-COUNTER-POSITIONING
+    category: counter_positioning
+    objective: MIT core + managed evidence service vs closed incumbents
+    hypothesis: Open-core + verifiable exports undercuts closed accessibility platforms
+    capabilities: ["MIT license (LICENSE)", "self-hostable CLI", "managed Cloud Run deployment"]
+    status: M1
+    evidence: ["repo is MIT; CLI runs standalone"]
+    ip: "n/a"
+    commercial_value: "distribution + trust wedge"
+    evaluation: "qualitative; validate with design partners"
+    benchmark_baseline: "n/a"
+    acceptance_threshold: "M4: >=3 orgs self-host or adopt managed tier"
+    latest_result: "positioning documented, unvalidated"
+    remaining_risks: ["incumbents could open-source competing verification", "no pricing validated"]
+    next_milestone: "pricing validation interviews; publish comparison page only with evidence"
+
+  - id: MOAT-NETWORK-EFFECTS
+    category: network_effects
+    objective: Ecosystem effects — explicitly deferred
+    hypothesis: Cross-org component knowledge could improve detection over time
+    capabilities: []
+    status: M0
+    evidence: ["org scoping enforced; no cross-org pooling exists or is planned without authorization"]
+    ip: "n/a"
+    commercial_value: "speculative"
+    evaluation: "n/a"
+    benchmark_baseline: "n/a"
+    acceptance_threshold: "M1: documented privacy-preserving aggregation design + legal review"
+    latest_result: "correctly not built"
+    remaining_risks: ["premature marketplace/community features would be theater"]
+    next_milestone: "revisit only after M4 on operational intelligence"
+
+  - id: MOAT-SCALE-ECONOMIES
+    category: scale_economies
+    objective: Cost per verified audit decreases with adoption
+    hypothesis: Deterministic-first pipeline keeps marginal cost near zero
+    capabilities:
+      - "ClaudeSynthesizer(deterministic_only=True)"
+      - "lru_cached benchmark scorecard"
+      - "bounded crawler (max_pages/max_pdfs/time budget)"
+    status: M1
+    evidence: ["deterministic_only mode exists; no LLM call on request path for benchmarks"]
+    ip: "n/a"
+    commercial_value: "gross margin protection"
+    evaluation: "cost per audit — not yet instrumented"
+    benchmark_baseline: "n/a"
+    acceptance_threshold: "M3: measured cost/audit across corpus"
+    latest_result: "design supports it; no measurement"
+    remaining_risks: ["Cloud Run + GCS-FUSE SQLite costs unmeasured", "LLM synthesis cost unknown at scale"]
+    next_milestone: "instrument per-audit cost telemetry (audit_price_usd exists on telemetry)"
