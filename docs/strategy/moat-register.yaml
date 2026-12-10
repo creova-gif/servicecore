@@ -90,7 +90,7 @@ moats:
     evaluation: "evals runner"
     benchmark_baseline: "SMB corpus"
     acceptance_threshold: "M3: corpus >=50 sites across >=3 verticals"
-    latest_result: "5-site SMB corpus only"
+    latest_result: "16-site SMB corpus (v2), precision=recall=1.0"
     remaining_risks: ["corpus too small to be a moat", "MIT license limits proprietary claims on code"]
     next_milestone: "expand corpus; document what stays proprietary vs open-core"
 

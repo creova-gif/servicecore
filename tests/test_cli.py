@@ -168,12 +168,16 @@ def test_cli_scanner_error_returns_nonzero(tmp_path: Path) -> None:
             pass
 
 
-def test_smb_5_site_benchmark_eval() -> None:
+def test_smb_benchmark_eval() -> None:
     result = run_smb_benchmark()
-    assert result.sites_evaluated == 5
+    assert result.sites_evaluated == 16
     assert result.precision == 1.0
     assert result.recall == 1.0
     assert result.unverified_claims == 0
+    assert len(result.site_results) == 16
+    assert all(
+        not s.missed_rule_ids and not s.extra_rule_ids for s in result.site_results
+    )
 
 
 def test_select_scanner_crawl_and_bounds() -> None:

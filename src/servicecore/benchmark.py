@@ -26,7 +26,7 @@ __all__ = [
     "run_smb_benchmark",
 ]
 
-SMB_BENCHMARK_CORPUS = "smb-accessibility-benchmark-v1"
+SMB_BENCHMARK_CORPUS = "smb-accessibility-benchmark-v2"
 
 
 @dataclass(frozen=True)
@@ -78,8 +78,66 @@ def _make_tagged_missing_alt_pdf() -> bytes:
     return buf.getvalue()
 
 
+def _struct_elem(kind: str, *, alt: str | None = None, kids: list[Any] | None = None) -> DictionaryObject:
+    elem = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/StructElem"),
+            NameObject("/S"): NameObject(f"/{kind}"),
+        }
+    )
+    if alt is not None:
+        elem[NameObject("/Alt")] = TextStringObject(alt)
+    if kids:
+        elem[NameObject("/K")] = ArrayObject(kids)
+    return elem
+
+
+def _make_struct_pdf(elems: list[DictionaryObject]) -> bytes:
+    """Tagged PDF with /Lang, /Title, and /Tabs /S — struct defects only."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Tabs")] = NameObject("/S")
+
+    refs = [writer._add_object(e) for e in elems]
+    struct_root = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/StructTreeRoot"),
+            NameObject("/K"): ArrayObject(refs),
+        }
+    )
+    struct_ref = writer._add_object(struct_root)
+    writer._root_object[NameObject("/StructTreeRoot")] = struct_ref
+    writer._root_object[NameObject("/Lang")] = TextStringObject("en-CA")
+    writer.add_metadata({"/Title": "Tagged Document"})
+
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _make_table_missing_headers_pdf() -> bytes:
+    td = _struct_elem("TD")
+    tr = _struct_elem("TR", kids=[td])
+    table = _struct_elem("Table", kids=[tr])
+    return _make_struct_pdf([table])
+
+
+def _make_clean_tagged_pdf() -> bytes:
+    th = _struct_elem("TH")
+    tr = _struct_elem("TR", kids=[th])
+    table = _struct_elem("Table", kids=[tr])
+    fig = _struct_elem("Figure", alt="Company logo")
+    return _make_struct_pdf([table, fig])
+
+
 def build_smb_benchmark_corpus() -> list[BenchmarkSiteFixture]:
-    """Build 5 deterministic SMB web & PDF audit fixtures for precision/latency evals."""
+    """Build 16 deterministic SMB web & PDF audit fixtures for precision/latency evals.
+
+    v2 expands vertical coverage (health, SaaS, nonprofit, municipal, legal,
+    e-commerce, food, education, real estate, dental, charity) and adds
+    normalization edge cases: multi-node violations, missing impact/tags,
+    empty violation ids, and clean tagged PDFs.
+    """
     return [
         BenchmarkSiteFixture(
             name="smb-1-ontario-clinic",
@@ -153,7 +211,241 @@ def build_smb_benchmark_corpus() -> list[BenchmarkSiteFixture]:
             pdf_bytes=_make_tagged_missing_alt_pdf(),
             expected_rule_ids=frozenset({"PDF_FIGURE_MISSING_ALT"}),
         ),
+        BenchmarkSiteFixture(
+            name="smb-6-ecommerce-checkout",
+            kind="html",
+            target_url="https://shop.example.com/checkout",
+            html="<html><body><input type='text'><select></select></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "label",
+                        "impact": "critical",
+                        "tags": ["wcag2a", "wcag412", "wcag332"],
+                        "description": "Form elements must have labels",
+                        "nodes": [
+                            {"target": ["input"], "html": "<input type='text'>"},
+                            {"target": ["select"], "html": "<select></select>"},
+                        ],
+                    },
+                    {
+                        "id": "select-name",
+                        "impact": "critical",
+                        "tags": ["wcag2a", "wcag412"],
+                        "description": "Select elements must have an accessible name",
+                        "nodes": [{"target": ["select"], "html": "<select></select>"}],
+                    },
+                ]
+            },
+            expected_rule_ids=frozenset({"label", "select-name"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-7-restaurant-menu",
+            kind="html",
+            target_url="https://bistro.example.ca/menu",
+            html="<html><body><h3>Lunch</h3><h1>Dinner</h1><a href='/order'></a></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "heading-order",
+                        "impact": "moderate",
+                        "tags": ["wcag2a", "wcag131"],
+                        "description": "Heading levels should only increase by one",
+                        "nodes": [{"target": ["h3"], "html": "<h3>Lunch</h3>"}],
+                    },
+                    {
+                        "id": "link-name",
+                        "impact": "serious",
+                        "tags": ["wcag2a", "wcag412", "wcag244"],
+                        "description": "Links must have discernible text",
+                        "nodes": [{"target": ["a"], "html": "<a href='/order'></a>"}],
+                    },
+                ]
+            },
+            expected_rule_ids=frozenset({"heading-order", "link-name"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-8-school-registration",
+            kind="html",
+            target_url="https://school.example.ca/register",
+            html="<html><body><div role='textbox'></div><input type='checkbox'></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "aria-required-attr",
+                        "impact": "critical",
+                        "tags": ["wcag2a", "wcag412"],
+                        "description": "Required ARIA attributes must be provided",
+                        "nodes": [{"target": ["div"], "html": "<div role='textbox'></div>"}],
+                    },
+                    {
+                        "id": "label",
+                        "impact": "critical",
+                        "tags": ["wcag2a", "wcag412"],
+                        "description": "Form elements must have labels",
+                        "nodes": [{"target": ["input"], "html": "<input type='checkbox'>"}],
+                    },
+                ]
+            },
+            expected_rule_ids=frozenset({"aria-required-attr", "label"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-9-realtor-gallery",
+            kind="html",
+            target_url="https://homes.example.ca/listings",
+            html="<html><body><img src='a.jpg'><img src='b.jpg'><img src='c.jpg'><iframe src='tour'></iframe></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "image-alt",
+                        "impact": "critical",
+                        "tags": ["wcag2a", "wcag111"],
+                        "description": "Images must have alternate text",
+                        "nodes": [
+                            {"target": ["img.a"], "html": "<img src='a.jpg'>"},
+                            {"target": ["img.b"], "html": "<img src='b.jpg'>"},
+                            {"target": ["img.c"], "html": "<img src='c.jpg'>"},
+                        ],
+                    },
+                    {
+                        "id": "frame-title",
+                        "impact": "serious",
+                        "tags": ["wcag2a", "wcag412"],
+                        "description": "Frames must have a title attribute",
+                        "nodes": [{"target": ["iframe"], "html": "<iframe src='tour'></iframe>"}],
+                    },
+                ]
+            },
+            expected_rule_ids=frozenset({"image-alt", "frame-title"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-10-dental-missing-title",
+            kind="html",
+            target_url="https://smiles.example.ca",
+            html="<html lang='en'><head></head><body><h1>Smiles Dental</h1></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "document-title",
+                        "impact": "serious",
+                        "tags": ["wcag2a", "wcag242"],
+                        "description": "Documents must have a title element",
+                        "nodes": [{"target": ["html"], "html": "<html lang='en'>"}],
+                    }
+                ]
+            },
+            expected_rule_ids=frozenset({"document-title"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-11-charity-multi",
+            kind="html",
+            target_url="https://give.example.org",
+            html="<html><body><p style='color:#ddd'>Faint</p><meta name='viewport' content='maximum-scale=1'></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "color-contrast",
+                        "impact": "serious",
+                        "tags": ["wcag2aa", "wcag143"],
+                        "description": "Insufficient color contrast",
+                        "nodes": [{"target": ["p"], "html": "<p style='color:#ddd'>Faint</p>"}],
+                    },
+                    {
+                        "id": "html-has-lang",
+                        "impact": "serious",
+                        "tags": ["wcag2a", "wcag311"],
+                        "description": "The html element must have a lang attribute",
+                        "nodes": [{"target": ["html"], "html": "<html>"}],
+                    },
+                    {
+                        "id": "meta-viewport",
+                        "impact": "critical",
+                        "tags": ["wcag2aa", "wcag144"],
+                        "description": "Viewport must not disable text scaling",
+                        "nodes": [{"target": ["meta"], "html": "<meta name='viewport'>"}],
+                    },
+                ]
+            },
+            expected_rule_ids=frozenset({"color-contrast", "html-has-lang", "meta-viewport"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-12-edge-no-nodes-fallback",
+            kind="html",
+            target_url="https://spa.example.com",
+            html="<html><body><div id='app'></div></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "region",
+                        "impact": "moderate",
+                        "tags": ["wcag2a", "wcag131"],
+                        "description": "All page content should be contained by landmarks",
+                        "nodes": [],
+                    }
+                ]
+            },
+            expected_rule_ids=frozenset({"region"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-13-edge-missing-impact",
+            kind="html",
+            target_url="https://legacy.example.com",
+            html="<html><body><marquee>Old site</marquee></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "marquee",
+                        "tags": ["wcag2a", "wcag222"],
+                        "description": "marquee elements must not be present",
+                    }
+                ]
+            },
+            expected_rule_ids=frozenset({"marquee"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-14-edge-empty-violation-id",
+            kind="html",
+            target_url="https://vendor.example.com/widget",
+            html="<html><body><div class='widget'></div></body></html>",
+            axe_results={
+                "violations": [
+                    {
+                        "id": "",
+                        "impact": "minor",
+                        "nodes": [{"target": ["div"], "html": "<div class='widget'></div>"}],
+                    }
+                ]
+            },
+            expected_rule_ids=frozenset({"axe-unknown"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-15-municipal-table-pdf",
+            kind="pdf",
+            target_url="https://town.example.ca/council-minutes.pdf",
+            pdf_bytes=_make_table_missing_headers_pdf(),
+            expected_rule_ids=frozenset({"PDF_TABLE_MISSING_HEADERS"}),
+        ),
+        BenchmarkSiteFixture(
+            name="smb-16-accountant-clean-pdf",
+            kind="pdf",
+            target_url="https://cpa.example.ca/engagement.pdf",
+            pdf_bytes=_make_clean_tagged_pdf(),
+            expected_rule_ids=frozenset(),
+        ),
     ]
+
+
+@dataclass(frozen=True)
+class SiteBenchmarkResult:
+    """Per-fixture rule detection outcome for the recall-gap analysis (R1)."""
+
+    name: str
+    precision: float
+    recall: float
+    predicted_rule_ids: tuple[str, ...]
+    expected_rule_ids: tuple[str, ...]
+    missed_rule_ids: tuple[str, ...]
+    extra_rule_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -165,6 +457,7 @@ class BenchmarkResult:
     recall: float
     unverified_claims: int
     total_duration_ms: int
+    site_results: tuple[SiteBenchmarkResult, ...] = ()
 
 
 def run_smb_benchmark(
@@ -182,6 +475,7 @@ def run_smb_benchmark(
     predicted_total = 0
     expected_total = 0
     unverified_claims = 0
+    site_results: list[SiteBenchmarkResult] = []
 
     t0 = time.monotonic()
     for item in corpus:
@@ -223,9 +517,21 @@ def run_smb_benchmark(
             unverified_claims += 1
 
         predicted_rules = {f.rule_id for f in deduped}
-        true_positives += len(predicted_rules & item.expected_rule_ids)
+        site_tp = len(predicted_rules & item.expected_rule_ids)
+        true_positives += site_tp
         predicted_total += len(predicted_rules)
         expected_total += len(item.expected_rule_ids)
+        site_results.append(
+            SiteBenchmarkResult(
+                name=item.name,
+                precision=site_tp / len(predicted_rules) if predicted_rules else 1.0,
+                recall=site_tp / len(item.expected_rule_ids) if item.expected_rule_ids else 1.0,
+                predicted_rule_ids=tuple(sorted(predicted_rules)),
+                expected_rule_ids=tuple(sorted(item.expected_rule_ids)),
+                missed_rule_ids=tuple(sorted(item.expected_rule_ids - predicted_rules)),
+                extra_rule_ids=tuple(sorted(predicted_rules - item.expected_rule_ids)),
+            )
+        )
 
     total_ms = max(0, int((time.monotonic() - t0) * 1000))
     precision = true_positives / predicted_total if predicted_total else 1.0
@@ -236,4 +542,5 @@ def run_smb_benchmark(
         recall=recall,
         unverified_claims=unverified_claims,
         total_duration_ms=total_ms,
+        site_results=tuple(site_results),
     )

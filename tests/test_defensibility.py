@@ -101,8 +101,8 @@ def test_defensibility_endpoint_empty_org() -> None:
     assert body["report_version"]
 
     benchmark = body["benchmark"]
-    assert benchmark["corpus"] == "smb-accessibility-benchmark-v1"
-    assert benchmark["sites_evaluated"] == 5
+    assert benchmark["corpus"] == "smb-accessibility-benchmark-v2"
+    assert benchmark["sites_evaluated"] == 16
     assert benchmark["precision"] == 1.0
     assert benchmark["recall"] == 1.0
     assert benchmark["unverified_claims"] == 0
@@ -175,7 +175,7 @@ def test_defensibility_markdown_endpoint() -> None:
     assert "## Validation" in text
     assert "## Limitations" in text
     assert "not a certification" in text
-    assert "smb-accessibility-benchmark-v1" in text
+    assert "smb-accessibility-benchmark-v2" in text
     assert "ServiceCore v" in text
 
 
