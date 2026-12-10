@@ -21,6 +21,7 @@ from servicecore.exporter import (
     sign_bundle,
     verify_bundle,
 )
+from servicecore.ops import remove_audit_components
 from servicecore.sarif import export_sarif
 from servicecore.scanners import PdfUaInspector, ScannerBackend, WebAxeScanner
 from servicecore.schemas import (
@@ -453,7 +454,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             cutoff = _parse_older_than(args.older_than)
             store = SQLiteAuditStore(args.db_path)
-            stats = prune_audits(store, args.org_id, cutoff)
+            stats = prune_audits(
+                store,
+                args.org_id,
+                cutoff,
+                on_audit_deleted=lambda b: remove_audit_components(store, b),
+            )
         except (OSError, ValueError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1

@@ -114,9 +114,7 @@ def build_org_defensibility(
 
     snapshot = ops.compute_ops_snapshot(store, org_id, days=days, now=now)
     knowledge = ops.compute_rule_knowledge(store, org_id)
-    components, components_capped = ops.compute_component_registry(
-        store, org_id
-    )
+    components, components_capped = ops.list_component_registry(store, org_id)
     monitor_window = ops.collect_monitor_runs(store, org_id)
     policies = store.list_policies_for_org(org_id, limit=_LIST_LIMIT)
     evaluations = store.list_policy_evaluations(

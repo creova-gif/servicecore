@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from servicecore.cli import run_audit
 from servicecore.exporter import diff_bundles
+from servicecore.ops import record_audit_components
 from servicecore.playbooks import derive_playbook_outcomes
 from servicecore.policies import evaluate_org_policies
 from servicecore.scanners import ScannerBackend, validate_public_url
@@ -540,6 +541,7 @@ def _execute_monitor_run_inner(
     try:
         scoped_bundle = bundle.model_copy(update={"org_id": monitor.org_id})
         store.save(scoped_bundle)
+        record_audit_components(store, scoped_bundle)
         for graph in graph_sink:
             store.save_audit_graph(
                 graph.model_copy(update={"org_id": monitor.org_id})

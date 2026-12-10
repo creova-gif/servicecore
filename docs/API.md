@@ -171,7 +171,7 @@ Per-audit crawl topology persisted as operational metadata beside the signed `Au
 | --- | --- | --- | --- |
 | `GET` | `/audits/{audit_id}/graph` | Bearer | Persisted `CrawlGraph` for one audit (`404` unknown audit or no graph). |
 | `GET` | `/audits/{audit_id}/impact` | Bearer | Per-rule impact breakdown for one audit: `findings`, distinct `components`/`pages`, `worst_severity` per `rule_id`, sorted by findings desc. |
-| `GET` | `/knowledge/components` | Bearer | Cross-audit component-fingerprint registry over the 500 most recent org audits (`capped` flag): per `component_fingerprint` → `rule_ids`, `audits_affected`, `pages_affected`, `last_seen_at_utc`. Filters: `rule_id`, `component_fingerprint`, `limit`/`offset`. |
+| `GET` | `/knowledge/components` | Bearer | Cross-audit component-fingerprint registry read from persisted rows accumulated at audit ingest (full history; backfilled from the 2000 most recent audits on first read for pre-upgrade orgs — `capped` flags truncation): per `component_fingerprint` → `rule_ids`, `audits_affected`, `pages_affected`, `last_seen_at_utc`. Filters: `component_fingerprint`, `limit`/`offset`; `rule_id`-filtered queries fall back to computing over the 500 most recent audits. |
 
 ### Defensibility report
 
