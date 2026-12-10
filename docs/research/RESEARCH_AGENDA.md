@@ -13,7 +13,12 @@ set miss that competitors catch (axe-core parity gaps)?
 **Method:** differential run of axe-core on the eval corpus; classify
 each delta as true-positive-gap vs. intentional-scope.
 **Output:** prioritized rule backlog + corpus additions.
-**Status:** not started — corpus too small to be meaningful yet.
+**Status:** harness shipped — `evals/differential.py` runs real axe-core
+via Playwright on each HTML fixture and classifies corpus label errors
+vs. normalization drops (per-site results now in `BenchmarkResult`).
+Corpus expanded 5→16 sites (v2). Execution pending: needs
+`playwright install chromium` + CDN access on a dev machine; record the
+report under `benchmarks/results/` when run.
 
 ### R2 — Component fingerprint stability
 **Question:** how stable are `component_fingerprint` values across

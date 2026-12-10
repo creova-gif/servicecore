@@ -175,7 +175,7 @@ Per-audit crawl topology persisted as operational metadata beside the signed `Au
 
 ### Defensibility report
 
-Org-scoped export composing knowledge depth, operational reliability, policy verification, playbook outcomes, integration coverage, and the packaged golden-set benchmark scorecard (`smb-accessibility-benchmark-v1`, run once per process with deterministic synthesis — no LLM calls on the request path).
+Org-scoped export composing knowledge depth, operational reliability, policy verification, playbook outcomes, integration coverage, and the packaged golden-set benchmark scorecard (`smb-accessibility-benchmark-v2`, run once per process with deterministic synthesis — no LLM calls on the request path).
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
