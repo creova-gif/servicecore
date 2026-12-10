@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -11,6 +12,7 @@ from servicecore.schemas import (
     AlertOutcome,
     AuditBundle,
     AuditEvent,
+    ComponentRegistryEntry,
     CrawlGraph,
     IssuedApiToken,
     MonitorRunRecord,
@@ -269,6 +271,22 @@ class AuditStore(Protocol):
         """Mark an issued token revoked; returns True if a record was updated."""
         ...
 
+    def get_component_registry_entry(
+        self, org_id: str, component_fingerprint: str
+    ) -> ComponentRegistryEntry | None:
+        """Fetch a persisted component-registry row, or None if absent."""
+        ...
+
+    def save_component_registry_entry(self, entry: ComponentRegistryEntry) -> None:
+        """Upsert a component-registry row keyed by (org_id, fingerprint)."""
+        ...
+
+    def list_component_registry_entries(
+        self, org_id: str, limit: int = 500, offset: int = 0
+    ) -> list[ComponentRegistryEntry]:
+        """List persisted component-registry rows for org_id, newest-seen first."""
+        ...
+
 
 class InMemoryAuditStore:
     """In-memory AuditStore keyed by (org_id, audit_id) for strict tenant isolation."""
@@ -291,6 +309,7 @@ class InMemoryAuditStore:
         self._policy_evaluations: dict[tuple[str, str], PolicyEvaluation] = {}
         self._audit_graphs: dict[tuple[str, str], CrawlGraph] = {}
         self._api_tokens: dict[str, IssuedApiToken] = {}
+        self._component_registry: dict[tuple[str, str], ComponentRegistryEntry] = {}
 
     def save(self, bundle: AuditBundle) -> None:
         with self._lock:
@@ -718,6 +737,30 @@ class InMemoryAuditStore:
             )
             return True
 
+    def get_component_registry_entry(
+        self, org_id: str, component_fingerprint: str
+    ) -> ComponentRegistryEntry | None:
+        with self._lock:
+            return self._component_registry.get((org_id, component_fingerprint))
+
+    def save_component_registry_entry(self, entry: ComponentRegistryEntry) -> None:
+        with self._lock:
+            self._component_registry[
+                (entry.org_id, entry.component_fingerprint)
+            ] = entry
+
+    def list_component_registry_entries(
+        self, org_id: str, limit: int = 500, offset: int = 0
+    ) -> list[ComponentRegistryEntry]:
+        with self._lock:
+            items = [
+                e
+                for (stored_org_id, _), e in self._component_registry.items()
+                if stored_org_id == org_id
+            ]
+            items.sort(key=lambda e: e.last_seen_at_utc, reverse=True)
+            return items[offset : offset + limit]
+
 
 class SQLiteAuditStore:
     """SQLite-backed AuditStore with composite (org_id, audit_id) primary key."""
@@ -974,6 +1017,17 @@ class SQLiteAuditStore:
                         """
                         CREATE INDEX IF NOT EXISTS idx_api_tokens_org
                         ON api_tokens (org_id, created_at_utc)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS component_registry (
+                            org_id TEXT NOT NULL,
+                            component_fingerprint TEXT NOT NULL,
+                            last_seen_at_utc TEXT NOT NULL,
+                            entry_json TEXT NOT NULL,
+                            PRIMARY KEY (org_id, component_fingerprint)
+                        )
                         """
                     )
             finally:
@@ -1982,6 +2036,74 @@ class SQLiteAuditStore:
             finally:
                 self._close_if_ephemeral(conn)
 
+    def get_component_registry_entry(
+        self, org_id: str, component_fingerprint: str
+    ) -> ComponentRegistryEntry | None:
+        """Fetch a persisted component-registry row, or None if absent."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT entry_json FROM component_registry
+                    WHERE org_id = ? AND component_fingerprint = ?
+                    """,
+                    (org_id, component_fingerprint),
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        if row is None:
+            return None
+        return ComponentRegistryEntry.model_validate_json(row[0])
+
+    def save_component_registry_entry(self, entry: ComponentRegistryEntry) -> None:
+        """Upsert a component-registry row keyed by (org_id, fingerprint)."""
+        entry_json = entry.model_dump_json()
+        last_seen = _ensure_utc(entry.last_seen_at_utc).isoformat()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO component_registry (
+                            org_id, component_fingerprint, last_seen_at_utc, entry_json
+                        )
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(org_id, component_fingerprint) DO UPDATE SET
+                            last_seen_at_utc = excluded.last_seen_at_utc,
+                            entry_json = excluded.entry_json
+                        """,
+                        (
+                            entry.org_id,
+                            entry.component_fingerprint,
+                            last_seen,
+                            entry_json,
+                        ),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def list_component_registry_entries(
+        self, org_id: str, limit: int = 500, offset: int = 0
+    ) -> list[ComponentRegistryEntry]:
+        """List persisted component-registry rows for org_id, newest-seen first."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT entry_json FROM component_registry
+                    WHERE org_id = ?
+                    ORDER BY last_seen_at_utc DESC, component_fingerprint ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (org_id, limit, offset),
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        return [ComponentRegistryEntry.model_validate_json(row[0]) for row in rows]
+
     def backup(self, dest_path: Path | str) -> Path:
         """Create an online SQLite backup at dest_path and verify its integrity."""
         dest = Path(dest_path)
@@ -2012,6 +2134,8 @@ def prune_audits(
     store: AuditStore,
     org_id: str,
     older_than: datetime,
+    *,
+    on_audit_deleted: Callable[[AuditBundle], None] | None = None,
 ) -> dict[str, int]:
     """Delete unsigned, unreferenced audits created before ``older_than``.
 
@@ -2023,7 +2147,8 @@ def prune_audits(
     Deletion reuses ``delete_audit`` (cascades audit_events) and tombstones
     ``monitor_runs.pruned`` for run rows pointing at the deleted audit.
     Candidates are fully materialized before any deletion so pagination is
-    not disturbed mid-sweep.
+    not disturbed mid-sweep. ``on_audit_deleted`` (e.g. component-registry
+    cleanup) runs once per deleted bundle.
     """
     cutoff = _ensure_utc(older_than)
 
@@ -2065,6 +2190,8 @@ def prune_audits(
             continue
         store.delete_audit(org_id, bundle.audit_id)
         store.mark_monitor_runs_pruned(org_id, bundle.audit_id)
+        if on_audit_deleted is not None:
+            on_audit_deleted(bundle)
         stats["deleted"] += 1
     return stats
 

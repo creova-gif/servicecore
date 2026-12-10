@@ -16,6 +16,7 @@ from servicecore.api import (
 from servicecore.crawler import extract_crawl_graph
 from servicecore.schemas import (
     AuditBundle,
+    ComponentRegistryEntry,
     CrawlGraph,
     FindingEvidence,
     GraphEdge,
@@ -229,3 +230,92 @@ def test_component_registry_aggregates_across_audits() -> None:
         "/knowledge/components", headers=_auth_header("org-b")
     )
     assert other_org.json()["total"] == 0
+
+
+def _bundle(audit_id: str, org_id: str = "org-a") -> AuditBundle:
+    return AuditBundle(
+        audit_id=audit_id,
+        org_id=org_id,
+        target_url="https://example.com",
+        findings=[
+            FindingEvidence(
+                finding_id=f"{audit_id}-f1",
+                source="axe-core",
+                rule_id="image-alt",
+                severity="critical",
+                wcag_criterion="WCAG 2.1 SC 1.1.1 Non-text Content",
+                aoda_section="AODA IASR s.14(4)",
+                target_url="https://example.com",
+                target_selector="img.hero",
+                raw_snippet='<img class="hero" src="/hero.png">',
+                component_fingerprint="fp-hero-img",
+                raw_scanner_sha256="a" * 64,
+                description="Hero image missing alt text",
+            )
+        ],
+    )
+
+
+def test_component_registry_store_roundtrip() -> None:
+    for store in _stores():
+        entry = ComponentRegistryEntry(
+            org_id="org-a",
+            component_fingerprint="fp-1",
+            rule_ids=["image-alt"],
+            audit_ids=["aud-1"],
+            pages=["https://example.com"],
+        )
+        store.save_component_registry_entry(entry)
+        fetched = store.get_component_registry_entry("org-a", "fp-1")
+        assert fetched is not None
+        assert fetched.audit_ids == ["aud-1"]
+        assert store.get_component_registry_entry("org-a", "fp-missing") is None
+        assert store.get_component_registry_entry("org-b", "fp-1") is None
+        assert len(store.list_component_registry_entries("org-a")) == 1
+        assert store.list_component_registry_entries("org-b") == []
+
+
+def test_component_registry_recorded_at_ingest_and_decremented_on_delete() -> None:
+    client = _client()
+    headers = _auth_header("org-a")
+    audit_ids = [
+        client.post(
+            "/audits", json={"target_url": "https://example.com"}, headers=headers
+        ).json()["audit_id"]
+        for _ in range(2)
+    ]
+
+    resp = client.get("/knowledge/components", headers=headers)
+    entry = resp.json()["components"][0]
+    assert entry["audits_affected"] == 2
+
+    deleted = client.delete(f"/audits/{audit_ids[0]}", headers=headers)
+    assert deleted.status_code == 200
+
+    resp = client.get("/knowledge/components", headers=headers)
+    entry = resp.json()["components"][0]
+    assert entry["audits_affected"] == 1
+    # pages are cumulative — retained after the contributing audit is deleted
+    assert entry["pages_affected"] == 1
+
+
+def test_component_registry_backfills_preexisting_audits() -> None:
+    for store in _stores():
+        store.save(_bundle("aud-1"))
+        store.save(_bundle("aud-2"))
+        app = create_app(
+            auth_secret=_AUTH_SECRET,
+            store=store,
+            scanner=_MockScanner(),
+            synthesizer=_MockSynthesizer(),  # type: ignore[arg-type]
+        )
+        client = TestClient(app)
+        resp = client.get("/knowledge/components", headers=_auth_header("org-a"))
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 1
+        entry = body["components"][0]
+        assert entry["component_fingerprint"] == "fp-hero-img"
+        assert entry["audits_affected"] == 2
+        # backfill persisted — subsequent reads don't recompute
+        assert len(store.list_component_registry_entries("org-a")) == 1

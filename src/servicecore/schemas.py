@@ -426,3 +426,19 @@ class IssuedApiToken(BaseModel):
     created_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
     expires_at_utc: datetime | None = None
     revoked_at_utc: datetime | None = None
+
+
+class ComponentRegistryEntry(BaseModel):
+    """Persisted cross-audit component-fingerprint record (ADR-004).
+
+    Accumulated in the ``component_registry`` store table on audit ingest —
+    full-history companion to the read-model ``ComponentRegistryEntryData``.
+    Sets are stored as sorted lists of distinct ids/urls.
+    """
+
+    org_id: str = Field(min_length=1)
+    component_fingerprint: str = Field(min_length=1)
+    rule_ids: list[str] = Field(default_factory=list)
+    audit_ids: list[str] = Field(default_factory=list)
+    pages: list[str] = Field(default_factory=list)
+    last_seen_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))

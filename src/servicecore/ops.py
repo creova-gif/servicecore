@@ -14,6 +14,7 @@ from typing import Any
 
 from servicecore.schemas import (
     AuditBundle,
+    ComponentRegistryEntry,
     MonitorRunRecord,
     MonitorSchedule,
     SeverityLevel,
@@ -337,6 +338,30 @@ def compute_component_registry(
     ``audits_affected`` and ``capped`` flags when the audit window truncated.
     """
     bundles = store.list_for_org(org_id, limit=audit_limit)
+    aggregates = _aggregate_bundle_components(
+        bundles, rule_id=rule_id, component_fingerprint=component_fingerprint
+    )
+    entries = [
+        ComponentRegistryEntryData(
+            component_fingerprint=fp,
+            rule_ids=sorted(entry["rule_ids"]),
+            audits_affected=len(entry["audits"]),
+            pages_affected=len(entry["pages"]),
+            last_seen_at_utc=entry["last_seen"],
+        )
+        for fp, entry in aggregates.items()
+    ]
+    entries.sort(key=lambda e: (-e.audits_affected, e.component_fingerprint))
+    return entries, len(bundles) >= audit_limit
+
+
+def _aggregate_bundle_components(
+    bundles: list[AuditBundle],
+    *,
+    rule_id: str | None = None,
+    component_fingerprint: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Aggregate component fingerprints over bundles into mutable sets."""
     aggregates: dict[str, dict[str, Any]] = {}
     for bundle in bundles:
         for finding in bundle.findings:
@@ -360,18 +385,105 @@ def compute_component_registry(
             entry["audits"].add(bundle.audit_id)
             entry["pages"].add(finding.target_url)
             entry["last_seen"] = max(entry["last_seen"], bundle.created_at_utc)
-    entries = [
-        ComponentRegistryEntryData(
-            component_fingerprint=fp,
-            rule_ids=sorted(entry["rule_ids"]),
-            audits_affected=len(entry["audits"]),
-            pages_affected=len(entry["pages"]),
-            last_seen_at_utc=entry["last_seen"],
+    return aggregates
+
+
+def record_audit_components(store: AuditStore, bundle: AuditBundle) -> None:
+    """Merge one persisted audit's findings into the component registry.
+
+    Called wherever an ``AuditBundle`` is first persisted (manual POST
+    and monitor-run ingest) so the registry accumulates full history
+    instead of being recomputed over a capped audit window. Idempotent:
+    re-saving the same audit merges identical sets.
+    """
+    aggregates = _aggregate_bundle_components([bundle])
+    for fingerprint, agg in aggregates.items():
+        existing = store.get_component_registry_entry(bundle.org_id, fingerprint)
+        rule_ids = set(agg["rule_ids"]) | set(existing.rule_ids if existing else [])
+        audit_ids = set(agg["audits"]) | set(existing.audit_ids if existing else [])
+        pages = set(agg["pages"]) | set(existing.pages if existing else [])
+        last_seen = max(
+            agg["last_seen"],
+            existing.last_seen_at_utc if existing else agg["last_seen"],
         )
-        for fp, entry in aggregates.items()
+        store.save_component_registry_entry(
+            ComponentRegistryEntry(
+                org_id=bundle.org_id,
+                component_fingerprint=fingerprint,
+                rule_ids=sorted(rule_ids),
+                audit_ids=sorted(audit_ids),
+                pages=sorted(pages),
+                last_seen_at_utc=last_seen,
+            )
+        )
+
+
+def remove_audit_components(store: AuditStore, bundle: AuditBundle) -> None:
+    """Drop a deleted audit's id from registry rows it contributed to.
+
+    Page urls are retained — a deleted audit may share pages with retained
+    audits of the same component. Documented approximation: ``pages``
+    is a cumulative "pages ever observed" set.
+    """
+    fingerprints = {f.component_fingerprint for f in bundle.findings}
+    for fingerprint in fingerprints:
+        existing = store.get_component_registry_entry(bundle.org_id, fingerprint)
+        if existing is None or bundle.audit_id not in existing.audit_ids:
+            continue
+        store.save_component_registry_entry(
+            existing.model_copy(
+                update={
+                    "audit_ids": sorted(
+                        a for a in existing.audit_ids if a != bundle.audit_id
+                    )
+                }
+            )
+        )
+
+
+def list_component_registry(
+    store: AuditStore,
+    org_id: str,
+) -> tuple[list[ComponentRegistryEntry], bool]:
+    """Return all persisted component-registry rows for an org.
+
+    Backfills from the most recent ``_MAX_AUDITS`` bundles when the table
+    is empty for an org that already has audits — deployments upgrading
+    from the computed-per-request version migrate transparently on first
+    read. Returns ``(entries, capped)`` sorted by ``last_seen_at_utc``
+    descending; ``capped`` flags when backfill truncated at the scan
+    window (always False once rows are persisted).
+    """
+    persisted: list[ComponentRegistryEntry] = []
+    offset = 0
+    while True:
+        page = store.list_component_registry_entries(org_id, limit=_PAGE_SIZE, offset=offset)
+        persisted.extend(page)
+        if len(page) < _PAGE_SIZE:
+            break
+        offset += _PAGE_SIZE
+    if persisted:
+        persisted.sort(key=lambda e: e.last_seen_at_utc, reverse=True)
+        return persisted, False
+    bundles = store.list_for_org(org_id, limit=_MAX_AUDITS)
+    if not bundles:
+        return [], False
+    aggregates = _aggregate_bundle_components(bundles)
+    entries = [
+        ComponentRegistryEntry(
+            org_id=org_id,
+            component_fingerprint=fp,
+            rule_ids=sorted(agg["rule_ids"]),
+            audit_ids=sorted(agg["audits"]),
+            pages=sorted(agg["pages"]),
+            last_seen_at_utc=agg["last_seen"],
+        )
+        for fp, agg in aggregates.items()
     ]
-    entries.sort(key=lambda e: (-e.audits_affected, e.component_fingerprint))
-    return entries, len(bundles) >= audit_limit
+    for entry in entries:
+        store.save_component_registry_entry(entry)
+    entries.sort(key=lambda e: e.last_seen_at_utc, reverse=True)
+    return entries, len(bundles) >= _MAX_AUDITS
 
 
 def compute_playbook_outcome_stats(

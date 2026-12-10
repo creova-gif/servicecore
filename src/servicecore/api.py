@@ -67,6 +67,9 @@ from servicecore.ops import (
     compute_component_registry,
     compute_ops_snapshot,
     compute_rule_knowledge,
+    list_component_registry,
+    record_audit_components,
+    remove_audit_components,
 )
 from servicecore.playbooks import (
     effective_playbooks,
@@ -912,6 +915,7 @@ def create_app(
         scoped_bundle = bundle.model_copy(update={"org_id": tenant.org_id})
         active_store: AuditStore = request.app.state.store
         active_store.save(scoped_bundle)
+        record_audit_components(active_store, scoped_bundle)
         for graph in graph_sink:
             active_store.save_audit_graph(
                 graph.model_copy(update={"org_id": tenant.org_id})
@@ -994,9 +998,12 @@ def create_app(
             if len(monitor_page) < 200:
                 break
             offset += 200
+        deleted_bundle = active_store.get(tenant.org_id, audit_id)
         if not active_store.delete_audit(tenant.org_id, audit_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audit not found")
         active_store.mark_monitor_runs_pruned(tenant.org_id, audit_id)
+        if deleted_bundle is not None:
+            remove_audit_components(active_store, deleted_bundle)
         return DeleteResponse(deleted=True)
 
     @app.get("/audits/{audit_id}/diff", response_model=DiffReport)
@@ -1862,32 +1869,49 @@ def create_app(
     ) -> ComponentRegistryResponse:
         """Cross-audit component-fingerprint registry (ADR-004).
 
-        Aggregates up to the 500 most recent org audit bundles; ``capped``
-        flags when the scan window truncated.
+        Reads the persisted registry accumulated at audit ingest; on first
+        read for an org with pre-existing audits it backfills from the
+        most recent 2000 bundles (``capped`` flags truncation). Rule-scoped
+        queries fall back to computing over the 500-audit window because
+        persisted rows cannot attribute audits to a specific rule.
         """
         active_store: AuditStore = request.app.state.store
-        data, capped = compute_component_registry(
-            active_store,
-            tenant.org_id,
-            rule_id=rule_id,
-            component_fingerprint=component_fingerprint,
-        )
-        entries = [
-            ComponentRegistryEntry(
-                component_fingerprint=e.component_fingerprint,
-                rule_ids=e.rule_ids,
-                audits_affected=e.audits_affected,
-                pages_affected=e.pages_affected,
-                last_seen_at_utc=e.last_seen_at_utc,
+        if rule_id is not None:
+            data, capped = compute_component_registry(
+                active_store,
+                tenant.org_id,
+                rule_id=rule_id,
+                component_fingerprint=component_fingerprint,
             )
-            for e in data
-        ]
-        total = len(entries)
+            rows = [
+                ComponentRegistryEntry(
+                    component_fingerprint=e.component_fingerprint,
+                    rule_ids=e.rule_ids,
+                    audits_affected=e.audits_affected,
+                    pages_affected=e.pages_affected,
+                    last_seen_at_utc=e.last_seen_at_utc,
+                )
+                for e in data
+            ]
+        else:
+            persisted, capped = list_component_registry(active_store, tenant.org_id)
+            rows = [
+                ComponentRegistryEntry(
+                    component_fingerprint=e.component_fingerprint,
+                    rule_ids=e.rule_ids,
+                    audits_affected=len(e.audit_ids),
+                    pages_affected=len(e.pages),
+                    last_seen_at_utc=e.last_seen_at_utc,
+                )
+                for e in persisted
+                if component_fingerprint is None
+                or e.component_fingerprint == component_fingerprint
+            ]
         return ComponentRegistryResponse(
             org_id=tenant.org_id,
-            total=total,
+            total=len(rows),
             capped=capped,
-            components=entries[offset : offset + limit],
+            components=rows[offset : offset + limit],
         )
 
     @app.post("/monitors/{monitor_id}/run", response_model=MonitorRunResult)
