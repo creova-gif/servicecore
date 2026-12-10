@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Admin token API (onboarding/offboarding):** `POST /admin/tokens` mints revocable org bearer tokens (jti claim, configurable TTL, default 90d), `GET /admin/tokens` lists issued-token metadata, `DELETE /admin/tokens/{jti}` revokes. Guarded by `SERVICECORE_ADMIN_KEY` / `X-ServiceCore-Admin-Key` (503 when unconfigured). Revocation enforced in `get_current_tenant` against a new `api_tokens` store table (both backends); token strings are never persisted. CLI: `servicecore token mint|list|revoke`.
 - **Service Operational Intelligence (Waves 20+):**
   - Read layer: `GET /monitors/{monitor_id}/health`, `GET /knowledge/rules`, `GET /ops/metrics?days=N`, and `GET /incidents` (derived regression episodes from monitor run records).
   - Workbench Ops panel: metrics window selector, audit-operations and monitor-reliability cards, incident history table, and per-rule service knowledge; per-monitor health drill-down in the run-history expansion.

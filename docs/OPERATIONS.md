@@ -191,6 +191,27 @@ The signing secret comes from `SERVICECORE_WEBHOOK_SECRET` (or the per-monitor `
 
 ---
 
+### Onboarding a New Organization (Admin Token API)
+
+Customer onboarding is operator-driven: mint a revocable bearer token for the customer's `org_id`, deliver it over a secure channel, and have them paste it into the Workbench (or use it as `Authorization: Bearer` for API/CLI calls).
+
+```bash
+# Requires SERVICECORE_ADMIN_KEY on the API; --api-url is the deployed base URL.
+servicecore token mint \
+  --api-url https://servicecore-api-dajswly5nq-uw.a.run.app \
+  --admin-key "$SERVICECORE_ADMIN_KEY" \
+  --org-id org_acme --sub "eng@acme.com" --ttl-seconds 7776000
+
+# Inventory / offboard:
+servicecore token list --api-url ... --admin-key ... --org-id org_acme
+servicecore token revoke --api-url ... --admin-key ... --jti <jti>
+```
+
+- The token string is returned **once** at mint time; only `jti` metadata is stored.
+- Default TTL is 90 days (max 366d). Revocation is enforced on every tenant request (`401 Token revoked`) and persists in the shared store.
+- Tokens minted outside this API (direct `mint_auth_token`, `/dev/token`) carry no `jti` and cannot be revoked — prefer the admin API for anything customer-facing.
+- Org ids should be lowercase; scheduler keys derive from `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` (uppercased suffix).
+
 ## 3. Secret & Key Rotation
 
 Always rotate secrets via your secret manager (or `.env` in single-host deployments) and avoid committing secrets to source control.
@@ -201,6 +222,7 @@ Always rotate secrets via your secret manager (or `.env` in single-host deployme
 | `SERVICECORE_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for outbound `X-ServiceCore-Signature-256` headers (`src/servicecore/alerts.py`). Fallback when no per-monitor `webhook_secret_ref` resolves. | **Impact:** Consumers using `verify_webhook_signature` will reject deliveries until updated.<br>**Procedure:** Update the consumer's verification secret (or support dual-secret fallback during cutover), update `SERVICECORE_WEBHOOK_SECRET` on both the API and `monitors-run-due` scheduler, and restart. |
 | `SERVICECORE_WEBHOOK_SECRET_<ORG>_<REF>` | Per-monitor webhook signing secret, selected by a monitor's `webhook_secret_ref` (`^[A-Z0-9_]+$`) and org_id (`<ORG>` = uppercase hex of the org_id UTF-8 bytes, e.g. `python -c "print('acme'.encode().hex().upper())"` → `61636D65`). Org-namespaced so one tenant cannot reference another tenant's secret. | **Impact:** Monitors referencing `<ORG>_<REF>` fail closed (no alert sent, `alert.failed` event) if unset.<br>**Procedure:** Set the env var on the API/scheduler host; rotate by updating the value and restarting. |
 | `SERVICECORE_SCHEDULER_KEY_<ORG_ID>` | Scheduler key authenticating `POST /monitors/run-due` via `X-Scheduler-Key` for the named org. | **Impact:** Rotating invalidates in-flight scheduler calls (`401`).<br>**Procedure:** Generate a new >=32-byte secret, update the env var and the Cloud Scheduler job header, restart, then revoke the old value. |
+| `SERVICECORE_ADMIN_KEY` | Operator key for `/admin/tokens` mint/list/revoke (`X-ServiceCore-Admin-Key` header). When unset the admin API returns `503`. | **Impact:** Rotating invalidates in-flight admin calls only; already-minted tenant tokens are unaffected (revoke them via `DELETE /admin/tokens/{jti}` first if needed).<br>**Procedure:** Generate a new random secret, update the API environment (or `admin_key` in `create_app`), restart. |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret (`whsec_...`) for `POST /webhooks/stripe` (`Stripe-Signature` verification in `src/servicecore/api.py`). | **Impact:** Stripe webhook deliveries fail with `400` if the secret does not match Stripe's active signing secret.<br>**Procedure:** Roll the endpoint secret in the Stripe Dashboard (Stripe retains the old secret briefly during rollover), update `STRIPE_WEBHOOK_SECRET` in the API environment, restart, and verify `POST /webhooks/stripe` returns `200`. |
 | `ANTHROPIC_API_KEY` | API key used by `ClaudeSynthesizer` (`src/servicecore/synthesizer.py`). | **Impact:** Zero downtime if unset—`ClaudeSynthesizer` falls back to deterministic template synthesis.<br>**Procedure:** Create a new key in the Anthropic Console, update `ANTHROPIC_API_KEY`, restart the API, and revoke the old key after confirming synthesis requests succeed. |
 

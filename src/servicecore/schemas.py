@@ -410,3 +410,19 @@ class CrawlGraph(BaseModel):
     nodes: list[GraphNode] = Field(default_factory=list)
     edges: list[GraphEdge] = Field(default_factory=list)
     crawled_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class IssuedApiToken(BaseModel):
+    """Metadata for an operator-issued bearer token.
+
+    The token string itself is never persisted — only its ``jti`` claim,
+    tenant binding, and lifecycle timestamps, so tokens can be listed and
+    revoked without storing credentials.
+    """
+
+    jti: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    sub: str = Field(min_length=1)
+    created_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    expires_at_utc: datetime | None = None
+    revoked_at_utc: datetime | None = None

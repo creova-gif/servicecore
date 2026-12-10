@@ -29,6 +29,7 @@ research. Validate with design partners before enabling checkout.
 ## Monetization architecture — current state
 
 **What exists:**
+- Admin token API (`/admin/tokens` mint/list/revoke, `SERVICECORE_ADMIN_KEY`) — operator-driven onboarding with revocable, TTL-bounded org credentials; token strings never persisted. This is the tenant-identity foundation billing entitlements will attach to.
 - Stripe webhook receiver (`POST /webhooks/stripe`) — signature-verified,
   idempotent via `record_stripe_event` + `processed_stripe_events`.
   It acknowledges events; it does **not** change any entitlement.

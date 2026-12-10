@@ -45,6 +45,11 @@
           <strong>Note:</strong> a clean scan does not equal WCAG conformance — automated detection is a subset of assessment.
         </div>
 
+        <h1 id="hosted" style="margin-top: 18px;">Hosted onboarding</h1>
+        <p style="color: var(--color-ink-soft); font-size: 12px; line-height: 1.7; margin: 0;">
+          On the hosted API, an operator mints a revocable org token (<code>servicecore token mint --api-url … --admin-key … --org-id org_… --sub you@company.com</code>), and you paste it into the workbench or send it as <code>Authorization: Bearer</code>. Tokens carry a <code>jti</code> and can be revoked instantly — offboarding is <code>servicecore token revoke</code>.
+        </p>
+
         <h1 id="monitors" style="margin-top: 18px;">Continuous monitoring</h1>
         <p style="color: var(--color-ink-soft); font-size: 12px; line-height: 1.7; margin: 0;">
           Create a monitor for a target URL and ServiceCore diffs each run against the baseline audit — new regressions and verified fixes are recorded per run, feeding incidents, playbook outcomes, and policy re-evaluation.

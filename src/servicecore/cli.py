@@ -241,6 +241,33 @@ def build_parser() -> argparse.ArgumentParser:
     backup_p = sub.add_parser("backup", help="Create a verified online SQLite backup")
     backup_p.add_argument("--db-path", required=True, type=Path, help="Path to source SQLiteAuditStore database")
     backup_p.add_argument("--out", required=True, type=Path, help="Destination path for the SQLite backup")
+
+    token_p = sub.add_parser(
+        "token", help="Manage org bearer tokens via the admin API (onboarding/offboarding)"
+    )
+    token_sub = token_p.add_subparsers(dest="token_command", required=True)
+
+    token_mint_p = token_sub.add_parser("mint", help="Mint a revocable org bearer token")
+    token_mint_p.add_argument("--api-url", required=True, help="ServiceCore API base URL")
+    token_mint_p.add_argument("--admin-key", required=True, help="SERVICECORE_ADMIN_KEY value")
+    token_mint_p.add_argument("--org-id", required=True, help="Organization ID for the token")
+    token_mint_p.add_argument("--sub", required=True, help="Subject (user/service identity)")
+    token_mint_p.add_argument(
+        "--ttl-seconds",
+        type=int,
+        default=7776000,
+        help="Token lifetime in seconds (default 90d, max 366d)",
+    )
+
+    token_list_p = token_sub.add_parser("list", help="List issued tokens for an org")
+    token_list_p.add_argument("--api-url", required=True, help="ServiceCore API base URL")
+    token_list_p.add_argument("--admin-key", required=True, help="SERVICECORE_ADMIN_KEY value")
+    token_list_p.add_argument("--org-id", required=True, help="Organization ID to list tokens for")
+
+    token_revoke_p = token_sub.add_parser("revoke", help="Revoke an issued token by jti")
+    token_revoke_p.add_argument("--api-url", required=True, help="ServiceCore API base URL")
+    token_revoke_p.add_argument("--admin-key", required=True, help="SERVICECORE_ADMIN_KEY value")
+    token_revoke_p.add_argument("--jti", required=True, help="Token jti to revoke")
     return parser
 
 
@@ -543,6 +570,52 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(payload)
         return 0
+
+    if args.command == "token":
+        base = args.api_url.rstrip("/")
+        headers = {"X-ServiceCore-Admin-Key": args.admin_key}
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                if args.token_command == "mint":
+                    resp = client.post(
+                        f"{base}/admin/tokens",
+                        headers=headers,
+                        json={
+                            "org_id": args.org_id,
+                            "sub": args.sub,
+                            "ttl_seconds": args.ttl_seconds,
+                        },
+                    )
+                    resp.raise_for_status()
+                    print(resp.text)
+                    return 0
+                if args.token_command == "list":
+                    resp = client.get(
+                        f"{base}/admin/tokens",
+                        headers=headers,
+                        params={"org_id": args.org_id},
+                    )
+                    resp.raise_for_status()
+                    print(resp.text)
+                    return 0
+                if args.token_command == "revoke":
+                    resp = client.delete(
+                        f"{base}/admin/tokens/{args.jti}",
+                        headers=headers,
+                    )
+                    resp.raise_for_status()
+                    print(resp.text)
+                    return 0
+        except httpx.HTTPStatusError as exc:
+            print(
+                f"ERROR: API returned {exc.response.status_code}: {exc.response.text}",
+                file=sys.stderr,
+            )
+            return 1
+        except httpx.HTTPError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        return 1
 
     return 1
 

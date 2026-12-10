@@ -37,6 +37,7 @@ class TenantContext(BaseModel):
 
     org_id: str = Field(min_length=1)
     sub: str = Field(min_length=1)
+    jti: str | None = None
 
 
 class SlidingWindowRateLimiter:
@@ -82,6 +83,7 @@ def mint_auth_token(
     secret: str,
     *,
     ttl_seconds: int | None = 86400,
+    jti: str | None = None,
 ) -> str:
     """Mint an HMAC-SHA256 signed bearer token encoding org_id, sub, and optional exp/iat."""
     if not org_id.strip() or not sub.strip():
@@ -89,6 +91,8 @@ def mint_auth_token(
     if not secret:
         raise ValueError("secret must be non-empty")
     payload: dict[str, Any] = {"org_id": org_id, "sub": sub}
+    if jti is not None:
+        payload["jti"] = jti
     if ttl_seconds is not None:
         now = int(time.time())
         payload["iat"] = now
@@ -187,7 +191,22 @@ def get_current_tenant(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Authentication secret is not configured",
         )
-    return _verify_auth_token(token, secret)
+    tenant = _verify_auth_token(token, secret)
+    if tenant.jti:
+        store = getattr(request.app.state, "store", None)
+        get_token = getattr(store, "get_api_token", None)
+        if callable(get_token):
+            record = get_token(tenant.jti)
+            if (
+                record is not None
+                and record.org_id == tenant.org_id
+                and record.revoked_at_utc is not None
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Token revoked",
+                )
+    return tenant
 
 
 def _verify_stripe_signature(raw_body: bytes, sig_header: str | None, secret: str) -> bool:

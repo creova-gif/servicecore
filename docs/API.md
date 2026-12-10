@@ -70,6 +70,18 @@ The presented key is compared (constant-time) against `SERVICECORE_SCHEDULER_KEY
 | `GET` | `/metrics/prometheus` | None | Prometheus text-format (`text/plain; version=0.0.4; charset=utf-8`) scrape endpoint exposing `servicecore_audits_total`, `servicecore_monitors_total`, `servicecore_stripe_events_total`, `servicecore_uptime_seconds`, `servicecore_monitor_runs_total{outcome}`, and `servicecore_monitor_alert_failures_total`. |
 | `POST` | `/dev/token` | None | Mints a dev bearer token for `org_dev` when `SERVICECORE_DEV_MODE=1` (otherwise `404`). |
 
+### Admin & Onboarding
+
+Operator-only endpoints for customer onboarding/offboarding. All require the `X-ServiceCore-Admin-Key` header matching `SERVICECORE_ADMIN_KEY` (or the `admin_key` passed to `create_app`). When unset, all three return `503`. The admin key is never a tenant credential — tenant bearer tokens cannot call these routes.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `POST` | `/admin/tokens` | Admin key | Mint a revocable org bearer token. Body: `org_id`, `sub`, `ttl_seconds` (`60..31622400`, default `7776000` = 90d). Returns `token` **once** plus `jti`, `org_id`, `sub`, `expires_at_utc`; only metadata is persisted (`api_tokens` table — the token string is never stored). |
+| `GET` | `/admin/tokens` | Admin key | List issued-token metadata for `?org_id=` (`limit`/`offset` supported). Never returns token material. |
+| `DELETE` | `/admin/tokens/{jti}` | Admin key | Revoke a token by `jti`; subsequent requests with it return `401 Token revoked`. `404` when unknown or already revoked. |
+
+Tokens minted here carry a `jti` claim; revocation is enforced in `get_current_tenant` against the store, so it works across instances sharing the same `SERVICECORE_DB_PATH`. Tokens minted outside this API (e.g. `mint_auth_token` directly, `/dev/token`) have no `jti` and cannot be revoked — they remain valid until `exp`. CLI equivalent: `servicecore token mint|list|revoke --api-url ... --admin-key ...`.
+
 ### Audits & Chain of Custody
 
 | Method | Path | Auth | Description |
