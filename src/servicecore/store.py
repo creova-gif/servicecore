@@ -12,6 +12,7 @@ from servicecore.schemas import (
     AuditBundle,
     AuditEvent,
     CrawlGraph,
+    IssuedApiToken,
     MonitorRunRecord,
     MonitorSchedule,
     Playbook,
@@ -250,6 +251,24 @@ class AuditStore(Protocol):
         """Fetch the CrawlGraph strictly scoped to org_id, or None if absent."""
         ...
 
+    def save_api_token(self, token: IssuedApiToken) -> None:
+        """Persist or overwrite an issued-token record keyed by jti."""
+        ...
+
+    def get_api_token(self, jti: str) -> IssuedApiToken | None:
+        """Fetch an issued-token record by jti, or None if absent."""
+        ...
+
+    def list_api_tokens_for_org(
+        self, org_id: str, limit: int = 50, offset: int = 0
+    ) -> list[IssuedApiToken]:
+        """List issued-token records for org_id, newest first."""
+        ...
+
+    def revoke_api_token(self, jti: str) -> bool:
+        """Mark an issued token revoked; returns True if a record was updated."""
+        ...
+
 
 class InMemoryAuditStore:
     """In-memory AuditStore keyed by (org_id, audit_id) for strict tenant isolation."""
@@ -271,6 +290,7 @@ class InMemoryAuditStore:
         self._policy_updated_at: dict[tuple[str, str], datetime] = {}
         self._policy_evaluations: dict[tuple[str, str], PolicyEvaluation] = {}
         self._audit_graphs: dict[tuple[str, str], CrawlGraph] = {}
+        self._api_tokens: dict[str, IssuedApiToken] = {}
 
     def save(self, bundle: AuditBundle) -> None:
         with self._lock:
@@ -672,6 +692,32 @@ class InMemoryAuditStore:
         with self._lock:
             return self._audit_graphs.get((org_id, audit_id))
 
+    def save_api_token(self, token: IssuedApiToken) -> None:
+        with self._lock:
+            self._api_tokens[token.jti] = token
+
+    def get_api_token(self, jti: str) -> IssuedApiToken | None:
+        with self._lock:
+            return self._api_tokens.get(jti)
+
+    def list_api_tokens_for_org(
+        self, org_id: str, limit: int = 50, offset: int = 0
+    ) -> list[IssuedApiToken]:
+        with self._lock:
+            items = [t for t in self._api_tokens.values() if t.org_id == org_id]
+            items.sort(key=lambda t: t.created_at_utc, reverse=True)
+            return items[offset : offset + limit]
+
+    def revoke_api_token(self, jti: str) -> bool:
+        with self._lock:
+            record = self._api_tokens.get(jti)
+            if record is None or record.revoked_at_utc is not None:
+                return False
+            self._api_tokens[jti] = record.model_copy(
+                update={"revoked_at_utc": datetime.now(UTC)}
+            )
+            return True
+
 
 class SQLiteAuditStore:
     """SQLite-backed AuditStore with composite (org_id, audit_id) primary key."""
@@ -912,6 +958,22 @@ class SQLiteAuditStore:
                             created_at_utc TEXT NOT NULL,
                             PRIMARY KEY (org_id, audit_id)
                         )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS api_tokens (
+                            jti TEXT PRIMARY KEY,
+                            org_id TEXT NOT NULL,
+                            created_at_utc TEXT NOT NULL,
+                            token_json TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_api_tokens_org
+                        ON api_tokens (org_id, created_at_utc)
                         """
                     )
             finally:
@@ -1830,6 +1892,95 @@ class SQLiteAuditStore:
         if row is None:
             return None
         return CrawlGraph.model_validate_json(row[0])
+
+    def save_api_token(self, token: IssuedApiToken) -> None:
+        """Persist or overwrite an issued-token record keyed by jti."""
+        token_json = token.model_dump_json()
+        created_at_utc = _ensure_utc(token.created_at_utc).isoformat()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO api_tokens (jti, org_id, created_at_utc, token_json)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(jti) DO UPDATE SET
+                            org_id = excluded.org_id,
+                            created_at_utc = excluded.created_at_utc,
+                            token_json = excluded.token_json
+                        """,
+                        (token.jti, token.org_id, created_at_utc, token_json),
+                    )
+            finally:
+                self._close_if_ephemeral(conn)
+
+    def get_api_token(self, jti: str) -> IssuedApiToken | None:
+        """Fetch an issued-token record by jti, or None if absent."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT token_json FROM api_tokens WHERE jti = ?", (jti,)
+                ).fetchone()
+            finally:
+                self._close_if_ephemeral(conn)
+        if row is None:
+            return None
+        return IssuedApiToken.model_validate_json(row[0])
+
+    def list_api_tokens_for_org(
+        self, org_id: str, limit: int = 50, offset: int = 0
+    ) -> list[IssuedApiToken]:
+        """List issued-token records for org_id, newest first."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT token_json FROM api_tokens
+                    WHERE org_id = ?
+                    ORDER BY created_at_utc DESC, jti DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (org_id, limit, offset),
+                ).fetchall()
+            finally:
+                self._close_if_ephemeral(conn)
+        return [IssuedApiToken.model_validate_json(row[0]) for row in rows]
+
+    def revoke_api_token(self, jti: str) -> bool:
+        """Mark an issued token revoked; returns True if a record was updated."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    row = conn.execute(
+                        "SELECT token_json FROM api_tokens WHERE jti = ?", (jti,)
+                    ).fetchone()
+                    if row is None:
+                        return False
+                    record = IssuedApiToken.model_validate_json(row[0])
+                    if record.revoked_at_utc is not None:
+                        return False
+                    revoked = record.model_copy(
+                        update={"revoked_at_utc": datetime.now(UTC)}
+                    )
+                    conn.execute(
+                        """
+                        UPDATE api_tokens
+                        SET token_json = ?, created_at_utc = ?
+                        WHERE jti = ?
+                        """,
+                        (
+                            revoked.model_dump_json(),
+                            _ensure_utc(revoked.created_at_utc).isoformat(),
+                            jti,
+                        ),
+                    )
+                    return True
+            finally:
+                self._close_if_ephemeral(conn)
 
     def backup(self, dest_path: Path | str) -> Path:
         """Create an online SQLite backup at dest_path and verify its integrity."""

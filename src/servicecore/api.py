@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -90,6 +91,7 @@ from servicecore.schemas import (
     DiffReport,
     EvidenceMismatchError,
     FindingReview,
+    IssuedApiToken,
     MonitorRunRecord,
     MonitorRunResult,
     MonitorSchedule,
@@ -110,6 +112,9 @@ from servicecore.store import AuditStore, InMemoryAuditStore, SQLiteAuditStore
 from servicecore.synthesizer import ClaudeSynthesizer, sanitize_html_snippet, validate_patch_binding
 
 __all__ = [
+    "AdminTokenCreateRequest",
+    "AdminTokenListResponse",
+    "AdminTokenResponse",
     "AuditStore",
     "BulkReviewRequest",
     "CreateAuditRequest",
@@ -284,6 +289,31 @@ class DevTokenResponse(BaseModel):
 
     token: str = Field(min_length=1)
     org_id: str = Field(min_length=1)
+
+
+class AdminTokenCreateRequest(BaseModel):
+    """Mint a revocable org bearer token (admin-only onboarding)."""
+
+    org_id: str = Field(min_length=1)
+    sub: str = Field(min_length=1)
+    ttl_seconds: int = Field(default=7776000, ge=60, le=31622400)
+
+
+class AdminTokenResponse(BaseModel):
+    """Minted token — returned exactly once; only metadata is persisted."""
+
+    token: str = Field(min_length=1)
+    jti: str = Field(min_length=1)
+    org_id: str = Field(min_length=1)
+    sub: str = Field(min_length=1)
+    expires_at_utc: datetime
+
+
+class AdminTokenListResponse(BaseModel):
+    """Issued-token metadata for an org (never includes token material)."""
+
+    org_id: str = Field(min_length=1)
+    tokens: list[IssuedApiToken] = Field(default_factory=list)
 
 
 class MonitorHealthEntry(BaseModel):
@@ -542,6 +572,7 @@ def create_app(
     allow_origins: list[str] | None = None,
     rate_limit_per_minute: int | None = None,
     enable_docs: bool | None = None,
+    admin_key: str | None = None,
 ) -> FastAPI:
     """Build and configure the ServiceCore FastAPI application."""
     validate_scheduler_key_env()
@@ -608,7 +639,7 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        if request.url.path.startswith(("/audits", "/monitors", "/dev/token")):
+        if request.url.path.startswith(("/audits", "/monitors", "/dev/token", "/admin")):
             response.headers["Cache-Control"] = "no-store"
         _api_logger.info(
             json.dumps(
@@ -626,6 +657,7 @@ def create_app(
 
     app.state.auth_secret = auth_secret
     app.state.stripe_webhook_secret = stripe_webhook_secret
+    app.state.admin_key = admin_key
     if store is not None:
         resolved_store: AuditStore = store
     else:
@@ -741,6 +773,91 @@ def create_app(
             ),
             org_id="org_dev",
         )
+
+    def _require_admin_key(x_admin_key: str | None) -> None:
+        configured = getattr(app.state, "admin_key", None) or os.environ.get(
+            "SERVICECORE_ADMIN_KEY", ""
+        )
+        if not configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Admin API is not configured",
+            )
+        if (
+            not x_admin_key
+            or not hmac.compare_digest(x_admin_key, configured)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid admin key",
+            )
+
+    @app.post("/admin/tokens", response_model=AdminTokenResponse)
+    def admin_mint_token_endpoint(
+        body: AdminTokenCreateRequest,
+        x_admin_key: str | None = Header(default=None, alias="X-ServiceCore-Admin-Key"),
+    ) -> AdminTokenResponse:
+        """Mint a revocable org bearer token. Requires the admin key."""
+        _require_admin_key(x_admin_key)
+        secret = _resolve_auth_secret(
+            app.state.auth_secret if isinstance(app.state.auth_secret, str) else None
+        )
+        if not secret:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Authentication secret is not configured",
+            )
+        jti = uuid.uuid4().hex
+        token = mint_auth_token(
+            body.org_id,
+            body.sub,
+            secret,
+            ttl_seconds=body.ttl_seconds,
+            jti=jti,
+        )
+        expires_at_utc = datetime.now(UTC) + timedelta(seconds=body.ttl_seconds)
+        record = IssuedApiToken(
+            jti=jti,
+            org_id=body.org_id,
+            sub=body.sub,
+            expires_at_utc=expires_at_utc,
+        )
+        app.state.store.save_api_token(record)
+        return AdminTokenResponse(
+            token=token,
+            jti=jti,
+            org_id=body.org_id,
+            sub=body.sub,
+            expires_at_utc=expires_at_utc,
+        )
+
+    @app.get("/admin/tokens", response_model=AdminTokenListResponse)
+    def admin_list_tokens_endpoint(
+        org_id: str = Query(min_length=1),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        x_admin_key: str | None = Header(default=None, alias="X-ServiceCore-Admin-Key"),
+    ) -> AdminTokenListResponse:
+        """List issued-token metadata for an org. Requires the admin key."""
+        _require_admin_key(x_admin_key)
+        tokens = app.state.store.list_api_tokens_for_org(
+            org_id, limit=limit, offset=offset
+        )
+        return AdminTokenListResponse(org_id=org_id, tokens=tokens)
+
+    @app.delete("/admin/tokens/{jti}")
+    def admin_revoke_token_endpoint(
+        jti: str,
+        x_admin_key: str | None = Header(default=None, alias="X-ServiceCore-Admin-Key"),
+    ) -> dict[str, str]:
+        """Revoke an issued token by jti. Requires the admin key."""
+        _require_admin_key(x_admin_key)
+        if not app.state.store.revoke_api_token(jti):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Token not found or already revoked",
+            )
+        return {"status": "revoked", "jti": jti}
 
     @app.get("/audits", response_model=list[AuditBundle])
     def list_audits_endpoint(
