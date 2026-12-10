@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ServiceCore Docs — Quickstart</title>
+<meta name="description" content="ServiceCore documentation: quickstart, CLI reference, API overview, exports and defensibility.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Serif:wght@500&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
@@ -14,34 +15,52 @@
 
   <div class="frame">
     <div class="masthead">
-      <span class="brand">ServiceCore <span style="color: var(--color-ink-muted); font-size: 13px;">Docs</span></span>
+      <a class="brand" href="index.html">ServiceCore <span style="color: var(--color-ink-muted); font-size: 13px;">Docs</span></a>
       <span class="spacer"></span>
-      <span class="chip">Search ⌘K</span>
+      <span class="chip">v0.1.0</span>
+      <a class="btn btn-primary" href="https://servicecore-workbench-dajswly5nq-uw.a.run.app">Open workbench</a>
     </div>
 
     <div class="docs">
       <nav class="docs-nav" aria-label="Documentation">
         <span class="group">GETTING STARTED</span>
         <a href="docs.html" class="active">Quickstart</a>
-        <a href="#">Web scans</a>
-        <a href="#">PDF audits</a>
-        <a href="#">Review workbench</a>
+        <a href="#monitors">Monitoring</a>
+        <a href="#exports">Exports &amp; digests</a>
         <span class="group">REFERENCE</span>
-        <a href="#">API</a>
-        <a href="#">Exports &amp; digests</a>
-        <a href="#">Threat model</a>
+        <a href="#cli">CLI</a>
+        <a href="https://github.com/creova-gif/servicecore/blob/main/docs/API.md">API</a>
+        <a href="https://github.com/creova-gif/servicecore/blob/main/docs/THREAT_MODEL.md">Threat model</a>
+        <a href="https://github.com/creova-gif/servicecore">GitHub</a>
       </nav>
 
       <article class="docs-body">
         <span class="mono-muted">Getting started / Quickstart</span>
         <h1>Run your first audit in five minutes</h1>
-        <div class="codeblock"><span class="w">$</span> servicecore scan https://example.org \<br>&nbsp;&nbsp;--depth 3 --cap 50 --evidence dom+shot</div>
+        <div class="codeblock"><span class="w">$</span> git clone https://github.com/creova-gif/servicecore<br><span class="w">$</span> cd servicecore &amp;&amp; pip install .<br><span class="w">$</span> servicecore audit https://example.org</div>
         <p style="color: var(--color-ink-soft); font-size: 12px; line-height: 1.7; margin: 0;">
-          Every finding lands in the review queue with its evidence. Nothing is exported until a named reviewer signs off.
+          Every finding lands in the review queue with its evidence — DOM snippet, selector, component fingerprint, WCAG criterion and AODA section. Nothing is exported until a named reviewer signs off.
         </p>
         <div class="note">
-          <strong>Note:</strong> a clean scan does not equal WCAG conformance — see <em>Scope &amp; limitations</em>.
+          <strong>Note:</strong> a clean scan does not equal WCAG conformance — automated detection is a subset of assessment.
         </div>
+
+        <h1 id="monitors" style="margin-top: 18px;">Continuous monitoring</h1>
+        <p style="color: var(--color-ink-soft); font-size: 12px; line-height: 1.7; margin: 0;">
+          Create a monitor for a target URL and ServiceCore diffs each run against the baseline audit — new regressions and verified fixes are recorded per run, feeding incidents, playbook outcomes, and policy re-evaluation.
+        </p>
+        <div class="codeblock"><span class="w">$</span> servicecore monitors-run-due --org-id org-prod</div>
+
+        <h1 id="exports" style="margin-top: 18px;">Exports, digests &amp; defensibility</h1>
+        <p style="color: var(--color-ink-soft); font-size: 12px; line-height: 1.7; margin: 0;">
+          Signed bundles carry a canonical SHA-256 evidence digest. The API adds SARIF export, GitHub issue publishing, org digests (<code>/digest</code>, <code>/digest/markdown</code>), and a defensibility report (<code>/defensibility</code>, <code>/defensibility/markdown</code>) composing knowledge depth, reliability, policy verdicts, and a reproducible benchmark scorecard.
+        </p>
+
+        <h1 id="cli" style="margin-top: 18px;">CLI reference</h1>
+        <div class="codeblock"><span class="w">$</span> servicecore audit &lt;url-or-pdf&gt;     # run an audit<br><span class="w">$</span> servicecore verify &lt;bundle&gt;       # verify evidence digest<br><span class="w">$</span> servicecore diff &lt;baseline&gt; &lt;current&gt;  # compare snapshots<br><span class="w">$</span> servicecore sarif &lt;bundle&gt;        # SARIF 2.1.0 export<br><span class="w">$</span> servicecore monitors-run-due          # execute due monitors<br><span class="w">$</span> servicecore prune-audits --older-than &lt;cutoff&gt;<br><span class="w">$</span> servicecore prune-monitor-runs --older-than &lt;cutoff&gt;<br><span class="w">$</span> servicecore alert-replay &lt;event-id&gt;<br><span class="w">$</span> servicecore backup</div>
+        <p style="color: var(--color-ink-soft); font-size: 12px; line-height: 1.7; margin: 0;">
+          API base: <code>https://servicecore-api-dajswly5nq-uw.a.run.app</code> — Bearer-token auth, org-scoped. Full reference in <a href="https://github.com/creova-gif/servicecore/blob/main/docs/API.md" style="color: var(--color-verdigris-deep); font-weight:600;">docs/API.md</a>.
+        </p>
       </article>
     </div>
   </div>
