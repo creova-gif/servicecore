@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ServiceCore — Accessibility, backed by evidence.</title>
-<meta name="description" content="Evidence-bound accessibility workflows: scan sites and PDFs, review AI remediation proposals, sign off with a digest.">
+<title>ServiceCore — Accessibility operations, backed by evidence.</title>
+<meta name="description" content="Evidence-bound accessibility operations: scan sites and PDFs, review AI remediation proposals, monitor regressions, verify policy — and export defensible proof.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Serif:wght@500&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
@@ -15,25 +15,27 @@
 
   <div class="frame">
     <div class="masthead">
-      <span class="brand">ServiceCore</span>
+      <a class="brand" href="index.html">ServiceCore</a>
       <nav class="nav">
-        <a href="#">Product</a>
+        <a href="#loop">Product</a>
+        <a href="#intelligence">Intelligence</a>
+        <a href="#pricing">Pricing</a>
         <a href="docs.html">Docs</a>
         <a href="https://github.com/creova-gif/servicecore">GitHub</a>
       </nav>
       <span class="spacer"></span>
       <span class="chip">MIT · v0.1.0</span>
-      <a class="btn btn-primary" href="docs.html">Read the docs</a>
+      <a class="btn btn-primary" href="https://servicecore-workbench-dajswly5nq-uw.a.run.app">Open workbench</a>
     </div>
 
     <div class="hero">
       <div class="hero-copy">
-        <span class="eyebrow">EVIDENCE-BOUND ACCESSIBILITY WORKFLOWS</span>
+        <span class="eyebrow">EVIDENCE-BOUND ACCESSIBILITY OPERATIONS</span>
         <h1>Accessibility, backed by evidence.</h1>
-        <p class="sub">Scan sites and PDFs, inspect the evidence behind every finding, review AI remediation proposals — then sign off like a human means it.</p>
+        <p class="sub">Scan sites and PDFs, inspect the evidence behind every finding, review AI remediation proposals — then keep watching. ServiceCore turns one-off audits into monitored, policy-verified, defensible accessibility operations.</p>
         <div class="ctas">
-          <a class="cta-primary" href="docs.html">git clone → try the workbench</a>
-          <a class="cta-secondary" href="docs.html">See a sample audit →</a>
+          <a class="cta-primary" href="https://servicecore-workbench-dajswly5nq-uw.a.run.app">Start in the workbench →</a>
+          <a class="cta-secondary" href="docs.html">Read the docs</a>
         </div>
         <p class="mono-muted">Automated detection ⊂ assessment. Not a certification.<br>Every export carries scope, method &amp; digest.</p>
       </div>
@@ -42,15 +44,15 @@
           <span></span><span></span><span></span><span></span><span></span>
         </div>
         <span class="strata-caption">STRATA FIELD — FINDINGS OVER TIME</span>
-        <span class="mono-muted" style="color: var(--color-ink-muted)">chart ships with data-table alternative</span>
+        <span class="mono-muted" style="color: var(--color-bone)">chart ships with data-table alternative</span>
       </div>
     </div>
 
-    <div class="steps">
+    <div class="steps" id="loop">
       <div class="step">
         <div class="num">01 SCAN</div>
         <div class="name">Scan</div>
-        <div class="desc">Bounded crawl + axe-core + PDF structure.</div>
+        <div class="desc">Bounded crawl + axe-core + PDF/UA structure.</div>
       </div>
       <div class="step">
         <div class="num">02 REVIEW</div>
@@ -65,12 +67,148 @@
       <div class="step">
         <div class="num">04 MONITOR</div>
         <div class="name">Monitor</div>
-        <div class="desc">Recurring runs flag regressions for review.</div>
+        <div class="desc">Recurring runs diff against baseline, flag regressions.</div>
+      </div>
+      <div class="step">
+        <div class="num">05 REMEDIATE</div>
+        <div class="name">Remediate</div>
+        <div class="desc">Playbooks track whether fixes actually hold.</div>
+      </div>
+      <div class="step">
+        <div class="num">06 VERIFY</div>
+        <div class="name">Verify</div>
+        <div class="desc">Policies + defensibility export prove the loop closed.</div>
       </div>
     </div>
   </div>
 
-  <p class="mono-muted" style="margin-top: 24px;">ServiceCore — open source accessibility audit platform. MIT licensed.</p>
+  <div class="section">
+    <span class="eyebrow">OPERATIONAL INTELLIGENCE</span>
+    <h2 class="section-title">From audit to operations.</h2>
+    <p class="section-sub">Most accessibility tools stop at the scan. ServiceCore keeps the evidence, watches for regressions, and turns remediation into measured outcomes.</p>
+
+    <div class="grid" id="intelligence">
+      <div class="card">
+        <div class="card-tag">DEPENDENCY INTELLIGENCE</div>
+        <div class="card-name">Crawl graph &amp; impact</div>
+        <div class="card-desc">Every audit persists its crawl topology — pages, PDFs, links — so you can ask "which rules affect which components" instead of guessing blast radius.</div>
+      </div>
+      <div class="card">
+        <div class="card-tag">COMPONENT REGISTRY</div>
+        <div class="card-name">Cross-audit fingerprints</div>
+        <div class="card-desc">Findings are fingerprinted by component. The registry shows which UI elements keep producing violations across every audit you've ever run.</div>
+      </div>
+      <div class="card">
+        <div class="card-tag">PLAYBOOKS</div>
+        <div class="card-name">Remediation with receipts</div>
+        <div class="card-desc">Rule-keyed playbooks (builtin + org-authored) record applied fixes and derive verified_fixed / recurred outcomes from monitor diffs — never self-reported.</div>
+      </div>
+      <div class="card">
+        <div class="card-tag">POLICY VERIFICATION</div>
+        <div class="card-name">Your rules, evaluated</div>
+        <div class="card-desc">Versioned org policies assert severity ceilings per rule. Every audit and monitor run produces a pinned pass / warn / fail verdict with per-clause evidence.</div>
+      </div>
+      <div class="card">
+        <div class="card-tag">DIGESTS</div>
+        <div class="card-name">Executive summaries</div>
+        <div class="card-desc">JSON + branded markdown digests compose ops metrics, incident history, top rules, and playbook holds rates over any window.</div>
+      </div>
+      <div class="card">
+        <div class="card-tag">DEFENSIBILITY</div>
+        <div class="card-name">Exportable proof</div>
+        <div class="card-desc">One report composes knowledge depth, reliability, policy verdicts, integration coverage, and a reproducible golden-set benchmark scorecard.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="band">
+    <div class="band-inner">
+      <span class="eyebrow" style="color: var(--color-verdigris-bright)">EVIDENCE, NOT ASSERTIONS</span>
+      <div class="band-grid">
+        <div class="band-item">
+          <div class="band-num">SHA-256</div>
+          <div class="band-label">Canonical evidence digest on every signed bundle</div>
+        </div>
+        <div class="band-item">
+          <div class="band-num">1.000</div>
+          <div class="band-label">Golden-set benchmark gate — precision &amp; recall, zero unverified claims</div>
+        </div>
+        <div class="band-item">
+          <div class="band-num">IMMUTABLE</div>
+          <div class="band-label">Append-only audit events + version-pinned policy verdicts</div>
+        </div>
+        <div class="band-item">
+          <div class="band-num">HMAC</div>
+          <div class="band-label">Signed, retried webhook alerts with timestamp tolerance</div>
+        </div>
+      </div>
+      <p class="mono-muted" style="color: var(--color-ink-muted); margin-top: 18px;">Automated detection is a subset of assessment. ServiceCore produces evidence for human sign-off — it does not certify conformance.</p>
+    </div>
+  </div>
+
+  <div class="section" id="pricing">
+    <span class="eyebrow">PACKAGING</span>
+    <h2 class="section-title">Start free. Scale on evidence.</h2>
+    <p class="section-sub">The core platform is MIT-licensed and self-hostable. Managed tiers add hosting, scheduling, and organizational intelligence.</p>
+
+    <div class="grid pricing-grid">
+      <div class="card price-card">
+        <div class="card-tag">COMMUNITY</div>
+        <div class="price-name">Self-hosted</div>
+        <div class="price-amount">$0</div>
+        <ul class="price-list">
+          <li>Full audit pipeline — web + PDF</li>
+          <li>Review workbench, exports, SARIF</li>
+          <li>CLI + API, MIT licensed</li>
+          <li>Playbooks, policies, digest API</li>
+        </ul>
+        <a class="cta-secondary" href="docs.html" style="text-align:center;">Read the docs</a>
+      </div>
+      <div class="card price-card featured">
+        <div class="card-tag">TEAM</div>
+        <div class="price-name">Managed workspace</div>
+        <div class="price-amount">$99<span class="price-per">/mo</span></div>
+        <ul class="price-list">
+          <li>Everything in Community</li>
+          <li>Hosted monitors + scheduled digests</li>
+          <li>Org playbooks, policies, component registry</li>
+          <li>Webhook alerts + incident history</li>
+          <li>Defensibility report exports</li>
+        </ul>
+        <a class="cta-primary" href="https://servicecore-workbench-dajswly5nq-uw.a.run.app" style="text-align:center;">Open workbench</a>
+      </div>
+      <div class="card price-card">
+        <div class="card-tag">ENTERPRISE</div>
+        <div class="price-name">Regulated &amp; scale</div>
+        <div class="price-amount">Custom</div>
+        <ul class="price-list">
+          <li>Everything in Team</li>
+          <li>SAML SSO, audit-log retention, SLA</li>
+          <li>Custom policy packs + eval corpora</li>
+          <li>ITSM integrations (Jira, Slack, Teams)</li>
+          <li>Dedicated support &amp; deployment options</li>
+        </ul>
+        <a class="cta-secondary" href="https://github.com/creova-gif/servicecore" style="text-align:center;">Contact via GitHub</a>
+      </div>
+    </div>
+    <p class="mono-muted" style="margin-top: 14px;">Early-access pricing — billing is not yet enabled. Self-hosting is free today.</p>
+  </div>
+
+  <div class="frame footer">
+    <div class="footer-inner">
+      <div>
+        <span class="brand">ServiceCore</span>
+        <p class="footer-note">Evidence-bound accessibility operations.<br>Automated detection ⊂ assessment. Not a certification.</p>
+      </div>
+      <div class="footer-links">
+        <a href="docs.html">Docs</a>
+        <a href="https://github.com/creova-gif/servicecore">GitHub</a>
+        <a href="https://servicecore-api-dajswly5nq-uw.a.run.app/readyz">API status</a>
+      </div>
+      <span class="mono-muted">MIT licensed · Built by Creova</span>
+    </div>
+  </div>
+
 </div>
 </body>
 </html>
