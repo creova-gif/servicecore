@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "noCheck": true,
+    "noEmit": false,
+    "module": "Node16",
+    "moduleResolution": "Node16",
+    "target": "ES2022",
+    "esModuleInterop": true,
+    "skipLibCheck": true
+  },
+  "files": ["tests/api.test.ts", "tests/triage.test.ts"]
+}
